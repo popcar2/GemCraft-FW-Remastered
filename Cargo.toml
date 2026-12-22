@@ -9,6 +9,8 @@ edition = "2021"
 license = "MIT"
 
 [workspace.dependencies]
+# the decoder Ruffle uses for the game's video clips, at the revision it uses
+h263-rs = { git = "https://github.com/ruffle-rs/h263-rs", rev = "8215bc7a716f0aa7e0a9bbe97af76c97ac0bfb82" }
 # Ruffle's SWF/ABC parser, pinned (last revision building on stable rustc 1.99)
 swf = { git = "https://github.com/ruffle-rs/ruffle", rev = "37482e352aa28a395ae7cc83db0a97cf20287f2f" }
 abi = { path = "crates/abi" }
@@ -47,8 +49,17 @@ opt-level = "s"
 opt-level = "s"
 [profile.release.package.swf]
 opt-level = "s"
+[profile.release.package.h263-rs]
+opt-level = "s"
 [profile.release.package.codegen]
 opt-level = "s"
+
+# For quick builds while working: cargo build --profile quick
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
 
 # For profiling: cargo build --profile profiling
 [profile.profiling]

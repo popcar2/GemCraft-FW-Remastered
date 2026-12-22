@@ -23,4 +23,5 @@ zune-jpeg = { version = "0.5", default-features = false, features = ["std", "x86
 miniquad = "0.4"
 cpal = { version = "0.16", default-features = false }
 nanomp3 = { version = "0.2", default-features = false, features = ["std"] }
+h263-rs.workspace = true
 mimalloc = { version = "0.1.52", default-features = false }

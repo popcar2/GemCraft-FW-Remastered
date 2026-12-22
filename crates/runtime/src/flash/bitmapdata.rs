@@ -957,6 +957,15 @@ impl BmpData {
         self.changed(x0, y0, x1, y1);
     }
 
+    /// Replace every pixel (`f` of column and row, premultiplied).
+    pub fn write_all(&mut self, f: impl Fn(u32, u32) -> u32) {
+        let w = self.w;
+        for (i, p) in self.px.iter_mut().enumerate() {
+            *p = f(i as u32 % w, i as u32 / w);
+        }
+        self.touch();
+    }
+
     /// After a change to a logical rectangle (x0, y0, x1, y1): the copy's
     /// pixels there are taken from the logical ones.
     pub fn touch_rect(&mut self, x0: i32, y0: i32, x1: i32, y1: i32) {
@@ -1349,13 +1358,11 @@ fn decode_symbol(id: u16, w: u32, h: u32) -> Vec<u32> {
                 let a = inflate(a);
                 for (i, p) in px.iter_mut().enumerate() {
                     let al = a.get(i).copied().unwrap_or(255) as u32;
-                    // the colors are stored premultiplied against the alpha plane
-                    *p = (al << 24) | (*p & 0x00FF_FFFF);
-                    if al < 255 {
-                        let f = |v: u32| (v * al + 127) / 255;
-                        let c = *p;
-                        *p = (al << 24) | (f((c >> 16) & 0xFF) << 16) | (f((c >> 8) & 0xFF) << 8) | f(c & 0xFF);
-                    }
+                    // the colors are stored premultiplied by the alpha plane;
+                    // JPEG losses may leave them above it
+                    let f = |v: u32| (v & 0xFF).min(al);
+                    let c = *p;
+                    *p = (al << 24) | (f(c >> 16) << 16) | (f(c >> 8) << 8) | f(c);
                 }
             }
             px

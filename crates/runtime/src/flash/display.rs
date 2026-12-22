@@ -307,6 +307,7 @@ fn prune_weak() {
         return;
     }
     player().clips.retain(|&o| crate::gc::reached(o));
+    super::video::swept();
 }
 
 fn init_player() {
@@ -729,6 +730,7 @@ fn instantiate(parent: *mut Obj, p: &Placed) -> RF<()> {
         Some(Char::EditText(_)) => (linked_class(p.id)?.unwrap_or(c.text_field), 3),
         Some(Char::Text(_)) => (c.static_text, 4),
         Some(Char::Bitmap(_)) => (c.bitmap, 5),
+        Some(Char::Video(_)) => (c.video, 6),
         _ => return Ok(()),
     };
     let o = new_obj(class);
@@ -753,6 +755,12 @@ fn instantiate(parent: *mut Obj, p: &Placed) -> RF<()> {
             let bd = super::bitmapdata::from_symbol(p.id)?;
             if let DKind::Bitmap { data, .. } = &mut d.kind {
                 *data = bd;
+            }
+        }
+        6 => {
+            if let (Some((bd, smooth)), DKind::Bitmap { data, smoothing, .. }) = (super::video::picture(p.id), &mut d.kind) {
+                (*data, *smoothing) = (bd, smooth);
+                super::video::add(o);
             }
         }
         _ => {}

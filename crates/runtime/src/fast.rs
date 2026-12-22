@@ -16,7 +16,7 @@ use std::sync::atomic::Ordering;
 use swf::avm2::types::AbcFile;
 
 use crate::gc::Val;
-use crate::object::{Binding, ClassRt, CompiledFn, Obj, ObjKind};
+use crate::object::{Binding, CompiledFn, Obj, ObjKind};
 
 type Imp = unsafe extern "C" fn(u64, u64, u64, *const u64) -> u64;
 

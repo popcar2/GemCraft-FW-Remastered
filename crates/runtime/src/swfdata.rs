@@ -22,7 +22,14 @@ pub enum Char {
     Text(&'static swf::Text),
     Font(&'static swf::Font<'static>),
     Sound(&'static swf::Sound<'static>),
+    Video(Video),
     Binary,
+}
+
+pub struct Video {
+    pub def: &'static swf::DefineVideoStream,
+    /// each frame's data, by number
+    pub frames: Vec<&'static [u8]>,
 }
 
 pub enum BitmapSrc {
@@ -140,6 +147,7 @@ impl Library {
             // matrix places the glyphs, which fall inside them)
             Some(Char::Text(t)) => Rect::from_swf(&t.bounds),
             Some(Char::EditText(e)) => Rect::from_swf(e.bounds()),
+            Some(Char::Video(v)) => Rect::xywh(0.0, 0.0, v.def.width as f64, v.def.height as f64),
             Some(Char::Bitmap(b)) => {
                 let (w, h) = b.size();
                 Rect::xywh(0.0, 0.0, w as f64, h as f64)
@@ -297,6 +305,16 @@ fn apply_place(e: &mut Placed, p: &'static swf::PlaceObject<'static>, version: u
     }
 }
 
+fn video_frame(l: &mut Library, t: &'static Tag<'static>) {
+    if let Tag::VideoFrame(f) = t {
+        if let Some(Char::Video(v)) = l.chars.get_mut(&f.stream_id) {
+            if let Some(d) = v.frames.get_mut(f.frame_num as usize) {
+                *d = f.data;
+            }
+        }
+    }
+}
+
 /// Index the game file's assets. Must run before the game's code.
 pub fn load(swf: &'static swf::Swf<'static>) {
     let h = &swf.header;
@@ -323,7 +341,14 @@ pub fn load(swf: &'static swf::Swf<'static>) {
             Tag::DefineMorphShape(m) => {
                 l.chars.insert(m.id, Char::Morph(m));
             }
+            Tag::DefineVideoStream(d) => {
+                l.chars.insert(d.id, Char::Video(Video { def: d, frames: vec![&[]; d.num_frames as usize] }));
+            }
             Tag::DefineSprite(s) => {
+                // a clip's frames may be among the tags of the sprite showing it
+                for t in &s.tags {
+                    video_frame(&mut l, t);
+                }
                 l.chars.insert(s.id, Char::Sprite(build_timeline(&s.tags, s.num_frames, version)));
             }
             Tag::DefineBits { id, jpeg_data } | Tag::DefineBitsJpeg2 { id, jpeg_data } => {
@@ -389,7 +414,7 @@ pub fn load(swf: &'static swf::Swf<'static>) {
                     }
                 }
             }
-            _ => {}
+            t => video_frame(&mut l, t),
         }
     }
     unsafe { *std::ptr::addr_of_mut!(LIB) = Some(l) };

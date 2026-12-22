@@ -18,6 +18,7 @@ pub mod misc;
 pub mod steam;
 pub mod system;
 pub mod text;
+pub mod video;
 
 use crate::builtins::*;
 use crate::conv;
@@ -60,6 +61,7 @@ pub struct Classes {
     pub static_text: *mut ClassRt,
     pub text_format: *mut ClassRt,
     pub sound: *mut ClassRt,
+    pub video: *mut ClassRt,
     pub sound_channel: *mut ClassRt,
     pub sound_transform: *mut ClassRt,
     pub file: *mut ClassRt,
@@ -102,6 +104,7 @@ pub fn install() {
         static_text: null,
         text_format: null,
         sound: null,
+        video: null,
         sound_channel: null,
         sound_transform: null,
         file: null,
@@ -119,6 +122,7 @@ pub fn install() {
     air::install(&mut c);
     steam::install(&mut c);
     misc::install(&mut c);
+    video::install(&mut c);
     unsafe { *std::ptr::addr_of_mut!(CLASSES) = Some(c) };
     vm().root_hooks.push(display::trace_roots);
 }

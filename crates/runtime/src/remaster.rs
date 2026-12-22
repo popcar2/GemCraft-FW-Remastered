@@ -10,7 +10,7 @@
 use crate::flash::display::{self, disp};
 use crate::flash::events;
 use crate::gc::{Marker, Val};
-use crate::object::{NsSpec, ObjKind, NS_PUBLIC, R};
+use crate::object::{NsSpec, NS_PUBLIC, R};
 use crate::props;
 use crate::settings;
 use crate::vm::vm;

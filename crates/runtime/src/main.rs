@@ -356,6 +356,7 @@ pub fn frame() -> bool {
     render::work::next_frame();
     flash::input::process();
     flash::display::run_frame();
+    flash::video::update();
     fast::frame_end();
     fast::flush_anim();
     remaster::tick();

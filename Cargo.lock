@@ -508,6 +508,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "h263-rs"
+version = "0.1.0"
+source = "git+https://github.com/ruffle-rs/h263-rs?rev=8215bc7a716f0aa7e0a9bbe97af76c97ac0bfb82#8215bc7a716f0aa7e0a9bbe97af76c97ac0bfb82"
+dependencies = [
+ "bitflags 2.13.2",
+ "num-traits",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -981,6 +991,7 @@ dependencies = [
  "codegen",
  "cpal",
  "flate2",
+ "h263-rs",
  "libm",
  "mimalloc",
  "miniquad",
