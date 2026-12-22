@@ -8,6 +8,7 @@
 //! runs instead, so unusual cases behave as they always did.
 //!
 //! GCFW_NO_FAST=1: use the translated methods only.
+//! GCFW_FAST_ONLY=K,K: only those of them (their places in ENTRIES).
 //! GCFW_STATE_LOG=1: hash the game's state after every frame, to compare a
 //! run with the ports against one without them.
 
@@ -16,7 +17,7 @@ use std::sync::atomic::Ordering;
 use swf::avm2::types::AbcFile;
 
 use crate::gc::Val;
-use crate::object::{Binding, CompiledFn, Obj, ObjKind};
+use crate::object::{Binding, ClassRt, CompiledFn, Obj, ObjKind};
 
 type Imp = unsafe extern "C" fn(u64, u64, u64, *const u64) -> u64;
 
@@ -25,7 +26,19 @@ struct Entry {
     fast: Imp,
 }
 
-const ENTRIES: &[Entry] = &[];
+const RENDER_MONSTERS: usize = 0;
+const RENDER_HEALTH_BARS: usize = 1;
+const FIND_TARGET: usize = 2;
+const ADJUST_ARMS: usize = 3;
+const ENUMBER_G: usize = 4;
+
+const ENTRIES: &[Entry] = &[
+    Entry { name: "com.giab.games.gcfw.ingame:IngameRenderer/renderMonsters", fast: render_port::render_monsters },
+    Entry { name: "com.giab.games.gcfw.ingame:IngameRenderer2/renderHealthBars", fast: render_port::render_health_bars },
+    Entry { name: "com.giab.games.gcfw.entity:Tower/tryToFindCreatureTarget", fast: units_port::find_target },
+    Entry { name: "com.giab.games.gcfw.entity:Monster/adjustArmFrames", fast: units_port::adjust_arm_frames },
+    Entry { name: "com.giab.common.data:ENumber/g", fast: units_port::enumber_g },
+];
 
 const N: usize = ENTRIES.len();
 /// the translated methods
@@ -43,7 +56,11 @@ pub fn overrides(abc: &AbcFile, code: &[Option<CompiledFn>]) -> Vec<Option<Compi
     if crate::log::env_flag!("GCFW_NO_FAST") {
         return out;
     }
+    let only: Option<Vec<usize>> = std::env::var("GCFW_FAST_ONLY").ok().map(|v| v.split(',').filter_map(|k| k.parse().ok()).collect());
     for (k, e) in ENTRIES.iter().enumerate() {
+        if only.as_ref().is_some_and(|o| !o.contains(&k)) {
+            continue;
+        }
         let found: Vec<usize> = abc
             .methods
             .iter()
@@ -52,8 +69,16 @@ pub fn overrides(abc: &AbcFile, code: &[Option<CompiledFn>]) -> Vec<Option<Compi
             .map(|(i, _)| i)
             .collect();
         // exactly one method of that name, with code
-        let [mi] = found[..] else { continue };
-        let Some(f) = code.get(mi).copied().flatten() else { continue };
+        let mi = match found[..] {
+            [mi] if code.get(mi).copied().flatten().is_some() => mi,
+            _ => {
+                if crate::log::env_flag!("GCFW_FAST_WHY") {
+                    eprintln!("[fast] no single method {}", e.name);
+                }
+                continue;
+            }
+        };
+        let Some(f) = code[mi] else { continue };
         unsafe { ORIG[k] = Some(f) };
         out[mi] = Some(e.fast);
     }
@@ -213,12 +238,153 @@ macro_rules! layout {
     };
 }
 
+/// A layout resolved once, for the first object of the class met.
+struct LayoutCell<T>(std::sync::OnceLock<Option<(usize, T)>>);
+// (a class pointer and slot numbers, only read)
+unsafe impl<T> Sync for LayoutCell<T> {}
+
+impl<T> LayoutCell<T> {
+    const fn new() -> Self {
+        LayoutCell(std::sync::OnceLock::new())
+    }
+
+    /// The layout, if `c` is exactly the class of full name `name`.
+    #[inline(always)]
+    fn get(&'static self, c: *mut ClassRt, name: &str, resolve: fn(*mut ClassRt) -> Option<T>) -> Option<&'static T> {
+        let l = match self.0.get() {
+            Some(l) => l,
+            None => {
+                // (another class: not the first of this one)
+                if c.is_null() || unsafe { (*c).full_name != name } {
+                    return None;
+                }
+                self.0.get_or_init(|| {
+                    let l = resolve(c).map(|t| (c as usize, t));
+                    if l.is_none() {
+                        why(name_of(c));
+                    }
+                    l
+                })
+            }
+        };
+        let (k, t) = l.as_ref()?;
+        (*k == c as usize).then_some(t)
+    }
+}
+
+fn name_of(c: *mut ClassRt) -> &'static str {
+    unsafe { &(*(c as *const ClassRt)).full_name }
+}
+
+/// GCFW_FAST_WHY=1: say (once each) which fast method left the work to the
+/// translated one, or which class has other fields than expected.
+#[cold]
+fn why(what: &'static str) {
+    static SEEN: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    if crate::log::env_flag!("GCFW_FAST_WHY") {
+        let mut s = SEEN.lock().unwrap();
+        if !s.contains(&what) {
+            s.push(what);
+            eprintln!("[fast] fell back: {what}");
+        }
+    }
+}
+
+#[path = "fast_render.rs"]
+mod render_port;
+#[path = "fast_units.rs"]
+mod units_port;
+
+/// A Boolean slot.
+#[inline(always)]
+fn boolean(v: Val) -> Option<bool> {
+    match v.0 {
+        abi::TRUE => Some(true),
+        abi::FALSE => Some(false),
+        _ => None,
+    }
+}
+
+/// The elements of an Array.
+#[inline(always)]
+fn items(a: Val) -> Option<&'static [Val]> {
+    match &a.as_obj()?.kind {
+        ObjKind::Array(x) => Some(unsafe { &*(x.as_slice() as *const [Val]) }),
+        _ => None,
+    }
+}
+
+/// Math.round
+#[inline(always)]
+fn round(x: f64) -> f64 {
+    via_val(crate::builtins::math::round(x))
+}
+
+layout! {
+    ENumber {
+        a: "a", abi::K_NUMBER;
+        b: "b", abi::K_BOOLEAN;
+    }
+    statics {}
+}
+static ENUMBER: LayoutCell<ENumber> = LayoutCell::new();
+
+/// ENumber.g(): the number it keeps, masked one of two ways.
+#[inline(always)]
+fn enumber_value(v: Val) -> Option<f64> {
+    let o = v.as_obj()?;
+    let l = ENUMBER.get(o.class, "com.giab.common.data::ENumber", ENumber::resolve)?;
+    let a = dbl(o.slots[l.a])?;
+    Some(if boolean(o.slots[l.b])? { a + 795841.0 } else { a + 223294.0 })
+}
+
+/// Cranelift's fmin (the translated Math.min of two numbers).
+#[inline(always)]
+fn clif_fmin(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a == b {
+        f64::from_bits(a.to_bits() | b.to_bits())
+    } else if a < b {
+        a
+    } else {
+        b
+    }
+}
+
+#[inline(always)]
+fn ret(r: RF<Val>) -> u64 {
+    match r {
+        Ok(v) => v.0,
+        Err(_) => abi::EXC,
+    }
+}
+
+/// A class object by its short name (None unless exactly one class has it).
+fn class_named(n: &str) -> Option<Val> {
+    static mut SEEN: Vec<(String, u64)> = Vec::new();
+    // (the game thread only)
+    let seen = unsafe { &mut *std::ptr::addr_of_mut!(SEEN) };
+    if let Some((_, c)) = seen.iter().find(|(k, _)| k == n) {
+        return Some(Val(*c));
+    }
+    let suffix = format!("::{n}");
+    let mut it = crate::vm::vm().classes_by_name.iter().filter(|(k, _)| k.ends_with(&suffix) || k.as_str() == n);
+    let (_, &c) = it.next()?;
+    if it.next().is_some() || unsafe { (*c).class_obj.is_null() } {
+        return None;
+    }
+    let v = Val::obj(unsafe { (*c).class_obj });
+    seen.push((n.to_string(), v.0));
+    Some(v)
+}
+
 // ------------------------------------------------------------------ whole-game check
 
 /// GCFW_STATE_LOG=1: after every game frame, print a hash of the random
 /// generator and of every value (numbers, booleans, strings, arrays, and
 /// the fields of objects they hold, one level down) of every monster on
-/// the field. Two runs that behave the same print the same lines; object
+/// the field, and one of the copies drawn (GPU). Two runs that behave the same print the same lines; object
 /// addresses are left out, so runs of different builds can be compared.
 pub fn state_log(frame: u32) {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -255,7 +421,10 @@ pub fn state_log(frame: u32) {
             }
         }
     }
-    eprintln!("[state] {frame} {n} {:016x}", h.0);
+    // (GPU) what was drawn into the bitmaps kept as lists of copies
+    let mut d = Hash(0xcbf29ce484222325);
+    crate::flash::bitmapdata::log_numbers(&mut |x| d.u64(x));
+    eprintln!("[state] {frame} {n} {:016x} {:016x}", h.0, d.0);
 }
 
 struct Hash(u64);

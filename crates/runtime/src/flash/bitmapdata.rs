@@ -190,6 +190,41 @@ impl Drop for BmpData {
     }
 }
 
+/// (GCFW_STATE_LOG) The operations of every bitmap whose pixels wait, as
+/// numbers (bitmaps by their size).
+pub fn log_numbers(f: &mut dyn FnMut(u64)) {
+    let size = |v: Val| bmp_ptr_lazy(v).map_or(0, |b| unsafe { ((*b).w as u64) << 32 | (*b).h as u64 });
+    LAZY.with(|l| {
+        for &p in l.borrow().iter() {
+            let b = unsafe { &*p };
+            let Some(l) = b.log.as_deref().filter(|_| b.lazy) else { continue };
+            f((b.w as u64) << 32 | b.h as u64);
+            f(l.ops.len() as u64);
+            for op in &l.ops {
+                match *op {
+                    LogOp::Copy { src, sx, sy, w, h, dx, dy, blend, alpha, .. } => {
+                        f(size(src));
+                        for k in [sx, sy, w, h, dx, dy, blend as i32] {
+                            f(k as u32 as u64);
+                        }
+                        if let Some((a, ax, ay)) = alpha {
+                            f(size(a));
+                            f(ax as u32 as u64);
+                            f(ay as u32 as u64);
+                        }
+                    }
+                    LogOp::Fill { x0, y0, x1, y1, c } => {
+                        for k in [x0, y0, x1, y1] {
+                            f(k as u32 as u64);
+                        }
+                        f(c as u64);
+                    }
+                }
+            }
+        }
+    });
+}
+
 /// Bring every out-of-date copy up to date (a bitmap their logs read is
 /// about to change).
 #[inline(never)]
