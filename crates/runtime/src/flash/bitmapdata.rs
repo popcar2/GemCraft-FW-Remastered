@@ -1000,6 +1000,9 @@ impl BmpData {
     #[inline]
     fn will_change(&mut self) {
         if self.feeds_gen != 0 && self.feeds_gen == LAZY_GEN.with(|g| g.get()) {
+            if crate::log::env_flag!("GCFW_TRACE_HI") {
+                eprintln!("[hi] a {}x{} source of recorded copies is about to change (in {})", self.w, self.h, crate::errors::cur_native());
+            }
             materialize_all();
         }
     }
@@ -2464,16 +2467,32 @@ fn draw(t: Val, a: &[Val]) -> R {
     // (bmp(), without starting the drawings gathered so far)
     flush_hi();
     let dst = bmp_q(t)?;
-    dst.materialize();
-    dst.will_change();
     let (w, h, transparent) = (dst.w as i32, dst.h as i32, dst.transparent);
     let clip = match clip {
         Some((x, y, cw, ch)) => IRect { x0: x.round() as i32, y0: y.round() as i32, x1: (x + cw).round() as i32, y1: (y + ch).round() as i32 },
         None => IRect::wh(w, h),
     };
+    // a bitmap placed 1:1 onto one that is redrawn from its sprite log (GPU):
+    // a copyPixels, which goes in the log (every frame the walls are drawn
+    // over the monsters; the whole layer was made on the CPU for it)
+    if dst.log.is_some() && mode == crate::render::paint::B_NORMAL && crate::render::gpu::active() {
+        let whole = |v: f64| v == v.round() && v.abs() < 1e6;
+        let placed = (matrix.a, matrix.b, matrix.c, matrix.d) == (1.0, 0.0, 0.0, 1.0) && whole(matrix.tx) && whole(matrix.ty);
+        let plain = cx.mul == CxForm::IDENTITY.mul && cx.add == CxForm::IDENTITY.add;
+        if placed && plain && bmp_ptr_lazy(source).is_some_and(|b| b as *const BmpData != dst as *const BmpData) {
+            let (x0, y0, x1, y1) = (clip.x0.max(0), clip.y0.max(0), clip.x1.min(w), clip.y1.min(h));
+            if x0 >= x1 || y0 >= y1 {
+                return Ok(Val::UNDEF);
+            }
+            let rect = (x0 as f64 - matrix.tx, y0 as f64 - matrix.ty, (x1 - x0) as f64, (y1 - y0) as f64);
+            return copy_pixels_core(t, dst, source, rect, (x0 as f64, y0 as f64), Val::NULL, (0.0, 0.0), true);
+        }
+    }
     static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let trace = *TRACE.get_or_init(|| std::env::var_os("GCFW_TRACE_DRAWS").is_some());
     let t0 = trace.then(std::time::Instant::now);
+    dst.materialize();
+    dst.will_change();
     // a copy this drawing brings is made from the pixels before it (made
     // after, it would hold the drawing twice: antialiased edges doubled)
     if dst.hi.is_none() && crate::render::gains_resolution(source) {
