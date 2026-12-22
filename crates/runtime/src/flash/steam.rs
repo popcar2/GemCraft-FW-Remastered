@@ -26,8 +26,8 @@ struct State {
 }
 
 static mut STATE: State = State { steam: None, pending: Vec::new(), checked: false };
-static mut ENABLED: bool = true;
-static mut GAME_DIR: Option<PathBuf> = None;
+static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static GAME_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 fn state() -> &'static mut State {
     // the game and its frames run on the main thread only
@@ -37,17 +37,15 @@ fn state() -> &'static mut State {
 /// Where the game is (for steam_appid.txt), and whether Steam may be used
 /// (not in headless runs). Called before the game starts.
 pub fn configure(game_dir: PathBuf, headless: bool) {
-    unsafe {
-        GAME_DIR = Some(game_dir);
-        // GCFW_STEAM=0: never (window test runs keep off the player's account)
-        let env = std::env::var("GCFW_STEAM").ok();
-        ENABLED = env.as_deref() != Some("0") && (!headless || env.is_some());
-    }
+    let _ = GAME_DIR.set(game_dir);
+    // GCFW_STEAM=0: never (window test runs keep off the player's account)
+    let env = std::env::var("GCFW_STEAM").ok();
+    ENABLED.store(env.as_deref() != Some("0") && (!headless || env.is_some()), std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The game's Steam app id, from steam_appid.txt beside it.
 fn app_id() -> Option<u32> {
-    let dir = unsafe { (*std::ptr::addr_of!(GAME_DIR)).clone() }?;
+    let dir = GAME_DIR.get()?;
     std::fs::read_to_string(dir.join("steam_appid.txt")).ok()?.trim().parse().ok()
 }
 
@@ -56,7 +54,7 @@ fn init() -> bool {
     if s.steam.is_some() {
         return true;
     }
-    if !unsafe { ENABLED } {
+    if !ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
         return false;
     }
     let Some(id) = app_id() else {

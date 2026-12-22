@@ -6,7 +6,7 @@ use super::*;
 use crate::errors::{throw_error, ErrKind};
 use crate::props;
 
-static mut TEMPLATE: *mut ClassRt = std::ptr::null_mut();
+static TEMPLATE: std::sync::atomic::AtomicPtr<ClassRt> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
 fn vd(this: Val) -> RF<&'static mut VectorData> {
     match this.as_obj().map(|o| &mut o.kind) {
@@ -78,7 +78,7 @@ pub fn vector_class(elem: *mut ClassRt) -> *mut ClassRt {
     let name = format!("Vector.<{}>", ename);
     let n = vm_.intern(&name);
     let ns = vm_.ns_public_uri("__AS3__.vec");
-    let tmpl = unsafe { TEMPLATE };
+    let tmpl = TEMPLATE.load(std::sync::atomic::Ordering::Relaxed);
     let mut c = ClassRt::new(n, format!("__AS3__.vec::{}", name), ns, vm_.core.object);
     c.itraits = unsafe { (*tmpl).itraits.clone() };
     c.builtin = Builtin::Vector;
@@ -125,10 +125,8 @@ pub fn install() {
     let object = vm_.core.object;
     // the generic `Vector` (only used with .<T>)
     let generic = define_class("__AS3__.vec", "Vector", object);
-    unsafe {
-        (*generic).builtin = Builtin::Vector;
-        TEMPLATE = generic;
-    }
+    unsafe { (*generic).builtin = Builtin::Vector };
+    TEMPLATE.store(generic, std::sync::atomic::Ordering::Relaxed);
     vm_.core.vector = generic;
     let t = generic;
     accessor(

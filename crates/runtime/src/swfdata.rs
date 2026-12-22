@@ -110,14 +110,14 @@ pub struct Library {
     pub fonts: Vec<(String, bool, bool, CharacterId)>,
 }
 
-static mut LIB: Option<Library> = None;
+static LIB: std::sync::OnceLock<Library> = std::sync::OnceLock::new();
 
 pub fn lib() -> &'static Library {
-    unsafe { (*std::ptr::addr_of!(LIB)).as_ref().expect("asset library not loaded") }
+    LIB.get().expect("asset library not loaded")
 }
 
 pub fn has_lib() -> bool {
-    unsafe { (*std::ptr::addr_of!(LIB)).is_some() }
+    LIB.get().is_some()
 }
 
 impl Library {
@@ -417,7 +417,7 @@ pub fn load(swf: &'static swf::Swf<'static>) {
             t => video_frame(&mut l, t),
         }
     }
-    unsafe { *std::ptr::addr_of_mut!(LIB) = Some(l) };
+    let _ = LIB.set(l);
 }
 
 #[cfg(test)]

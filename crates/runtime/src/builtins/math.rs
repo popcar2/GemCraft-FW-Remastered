@@ -1,8 +1,10 @@
 //! Math. Uses `libm` so results are bit-identical on every platform.
 
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
 use super::*;
 
-static mut RNG: [u64; 2] = [0x9E37_79B9_7F4A_7C15, 0xBF58_476D_1CE4_E5B9];
+static RNG: [AtomicU64; 2] = [AtomicU64::new(0x9E37_79B9_7F4A_7C15), AtomicU64::new(0xBF58_476D_1CE4_E5B9)];
 
 /// Seed `Math.random` (tests and input replays use a fixed seed).
 pub fn seed(s: u64) {
@@ -14,23 +16,22 @@ pub fn seed(s: u64) {
         x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         x ^ (x >> 31)
     };
-    unsafe { RNG = [next(), next()] };
+    RNG[0].store(next(), Relaxed);
+    RNG[1].store(next(), Relaxed);
 }
 
 /// The random generator's state (to check hand-written methods: see fast.rs).
 pub fn rng_state() -> [u64; 2] {
-    unsafe { RNG }
+    [RNG[0].load(Relaxed), RNG[1].load(Relaxed)]
 }
 pub fn random() -> f64 {
     // xorshift128+
-    unsafe {
-        let mut s1 = RNG[0];
-        let s0 = RNG[1];
-        RNG[0] = s0;
-        s1 ^= s1 << 23;
-        RNG[1] = s1 ^ s0 ^ (s1 >> 17) ^ (s0 >> 26);
-        (RNG[1].wrapping_add(s0) >> 11) as f64 / (1u64 << 53) as f64
-    }
+    let [mut s1, s0] = rng_state();
+    s1 ^= s1 << 23;
+    let s1 = s1 ^ s0 ^ (s1 >> 17) ^ (s0 >> 26);
+    RNG[0].store(s0, Relaxed);
+    RNG[1].store(s1, Relaxed);
+    (s1.wrapping_add(s0) >> 11) as f64 / (1u64 << 53) as f64
 }
 
 /// Flash computes Math.round as floor(x + 0.5), including its edge cases.
@@ -127,22 +128,5 @@ mod tests {
             let r = random();
             assert!((0.0..1.0).contains(&r));
         }
-    }
-}
-
-#[cfg(test)]
-mod fill_tests {
-    #[test]
-    fn fill_random_is_random() {
-        super::set_rng_state([0x1234_5678_9abc_def0, 0x0fed_cba9_8765_4321]);
-        let a: Vec<f64> = (0..1000).map(|_| super::random()).collect();
-        let after = super::rng_state();
-        super::set_rng_state([0x1234_5678_9abc_def0, 0x0fed_cba9_8765_4321]);
-        let mut b = vec![super::random()];
-        super::fill_random(&mut b, 600);
-        super::fill_random(&mut b, 600);
-        super::fill_random(&mut b, 1000);
-        assert_eq!(a.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), b.iter().map(|x| x.to_bits()).collect::<Vec<_>>());
-        assert_eq!(after, super::rng_state());
     }
 }

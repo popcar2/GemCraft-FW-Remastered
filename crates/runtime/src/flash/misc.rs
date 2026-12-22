@@ -50,10 +50,10 @@ pub fn snapping_name(c: u8) -> &'static str {
     }
 }
 
-static mut FRAME_LABEL: *mut ClassRt = std::ptr::null_mut();
+static FRAME_LABEL: std::sync::atomic::AtomicPtr<ClassRt> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
 pub fn new_frame_label(name: &str, frame: u16) -> Val {
-    let o = new_obj(unsafe { FRAME_LABEL });
+    let o = new_obj(FRAME_LABEL.load(std::sync::atomic::Ordering::Relaxed));
     o.slots[0] = str_val(name);
     o.slots[1] = Val::int(frame as i32);
     Val::obj(o)
@@ -336,7 +336,7 @@ pub fn install(_c: &mut Classes) {
     let fl = define_class("flash.display", "FrameLabel", vm().core.object);
     field(fl, "name", Val::NULL, abi::K_ANY);
     field(fl, "frame", Val::int(0), abi::K_INT);
-    unsafe { FRAME_LABEL = fl };
+    FRAME_LABEL.store(fl, std::sync::atomic::Ordering::Relaxed);
 
     install_ui();
     install_system();

@@ -65,6 +65,7 @@ unsafe impl std::alloc::GlobalAlloc for Alloc {
 static ALLOC: Alloc = Alloc;
 
 mod abcrt;
+mod global;
 mod sampler;
 mod audio;
 mod clock;
@@ -173,12 +174,12 @@ enum Step {
     Input(flash::input::Input),
     Shot(std::path::PathBuf),
     /// call PKG::Class.prop.method (a development aid: jump to a screen)
-    Call(String, Vec<f64>),
+    Call(String, Vec<String>),
 }
 
 /// Run a `call` step: look the class up by its full name, follow the
 /// properties and call the last one with no arguments.
-fn call_path(path: &str, args: &[f64]) {
+fn call_path(path: &str, args: &[String]) {
     // "?PATH" prints the value at PATH instead of calling it; "=PATH V"
     // sets it to the number V
     let (show, path) = match path.strip_prefix('?') {
@@ -210,7 +211,7 @@ fn call_path(path: &str, args: &[f64]) {
         }
         if assign {
             let name = Val::str(v.intern(parts[parts.len() - 1]));
-            let x = Val::number(*args.first().ok_or("=PATH needs a value")?);
+            let x = args.first().and_then(|a| a.parse().ok()).map(Val::number).ok_or("=PATH needs a number")?;
             return props::set_rt(this, &object::NsSpec::One(object::NS_PUBLIC), name, x, false).map_err(err);
         }
         let f = props::get_public(this, v.intern(parts[parts.len() - 1])).map_err(err)?;
@@ -218,7 +219,7 @@ fn call_path(path: &str, args: &[f64]) {
             eprintln!("[value] {path} = {}", conv::to_number(f).map_err(err)?);
             return Ok(());
         }
-        let args: Vec<Val> = args.iter().map(|&a| Val::num(a)).collect();
+        let args: Vec<Val> = args.iter().map(|a| a.parse().map_or_else(|_| Val::str(v.intern(a)), Val::num)).collect();
         props::call_value(f, this, &args).map_err(err)?;
         Ok(())
     };
@@ -263,7 +264,7 @@ fn parse_script(s: &str) -> Result<Vec<(u32, Step)>, String> {
             }
             Some("shot") => out.push((f, Step::Shot(w.get(1).ok_or("shot needs a file")?.into()))),
             Some("call") => {
-                let args = (2..w.len()).map(num).collect::<Result<Vec<_>, _>>()?;
+                let args = w.iter().skip(2).map(|a| a.to_string()).collect();
                 out.push((f, Step::Call(w.get(1).ok_or("call needs a path")?.to_string(), args)))
             }
             _ => return Err(format!("unknown input action in {part:?}")),

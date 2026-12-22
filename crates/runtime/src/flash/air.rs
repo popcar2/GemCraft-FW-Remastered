@@ -19,16 +19,31 @@ use super::*;
 use crate::builtins::bytearray::{ByteArrayData, FileBinding};
 use crate::native_any;
 
-static mut GAME_DIR: Option<PathBuf> = None;
+static GAME_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 static APP_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// Where the game's files are. Called before the game starts.
 pub fn configure(game_dir: PathBuf) {
-    unsafe { GAME_DIR = Some(game_dir) };
+    let _ = GAME_DIR.set(game_dir);
 }
 
 fn game_dir() -> Option<PathBuf> {
-    unsafe { (*std::ptr::addr_of!(GAME_DIR)).clone() }
+    GAME_DIR.get().cloned()
+}
+
+/// The game's own icon, from the player's game folder: the largest PNG of
+/// application.xml's `<icon>` as (side, straight RGBA), if it is there.
+pub fn icon() -> Option<(usize, Vec<u8>)> {
+    let dir = game_dir()?;
+    let xml = std::fs::read_to_string(dir.join("META-INF/AIR/application.xml")).ok()?;
+    let list = xml.split_once("<icon>")?.1.split_once("</icon>")?.0;
+    let files = list.split("<image").skip(1).filter_map(|t| Some(t.split_once('>')?.1.split_once("</")?.0.trim()));
+    files
+        .filter_map(|f| {
+            let (w, h, px) = crate::render::png::decode(&std::fs::read(dir.join(f)).ok()?)?;
+            (w == h).then_some((w as usize, px))
+        })
+        .max_by_key(|(n, _)| *n)
 }
 
 /// The AIR application id (`<id>` in META-INF/AIR/application.xml), which
@@ -420,23 +435,21 @@ impl NativeData for AppData {
     native_any!();
 }
 
-static mut NATIVE_APP: *mut Obj = std::ptr::null_mut();
+static NATIVE_APP: crate::global::GlobalVal = crate::global::GlobalVal::new(Val::NULL);
 
 fn trace_app(m: &mut crate::gc::Marker) {
-    m.obj(unsafe { NATIVE_APP });
+    m.val(NATIVE_APP.get());
 }
 
 pub fn native_app() -> Val {
-    unsafe {
-        if NATIVE_APP.is_null() {
-            let o = new_obj(cls().native_application);
-            NATIVE_APP = o;
-            if let Ok(f) = fd(Val::obj(o)) {
-                f.ext = Some(Box::new(AppData));
-            }
+    if NATIVE_APP.get().is_nullish() {
+        let o = Val::obj(new_obj(cls().native_application));
+        NATIVE_APP.set(o);
+        if let Ok(f) = fd(o) {
+            f.ext = Some(Box::new(AppData));
         }
-        Val::obj(NATIVE_APP)
     }
+    NATIVE_APP.get()
 }
 
 /// The window gained or lost focus: Event.ACTIVATE / DEACTIVATE to the

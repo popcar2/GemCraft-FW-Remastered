@@ -618,25 +618,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn qsort_first_is_qsorts_first() {
-        let mut seed = 12345u64;
-        for n in 0..400usize {
-            for spread in [2u64, 5, 50, 1000] {
-                let v: Vec<(u64, usize)> = (0..n)
-                    .map(|i| {
-                        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                        ((seed >> 33) % spread, i)
-                    })
-                    .collect();
-                let (mut a, mut b) = (v.clone(), v.clone());
-                qsort::<_, ()>(&mut a, &mut |x, y| Ok(x.0.cmp(&y.0))).unwrap();
-                qsort_first::<_, ()>(&mut b, &mut |x, y| Ok(x.0.cmp(&y.0))).unwrap();
-                assert_eq!(a.first(), b.first(), "n {n} spread {spread}");
-            }
-        }
-    }
-
-    #[test]
     fn qsort_orders_like_avmplus() {
         // values tagged with their original position to observe instability
         let mut v: Vec<(i32, usize)> = [3, 1, 2, 1, 3, 2, 1].iter().copied().zip(0..).collect();

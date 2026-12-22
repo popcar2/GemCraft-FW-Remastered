@@ -756,10 +756,11 @@ pub fn hi_collected() {
     PX_SINCE_GC.store(0, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Memory all copies may hold: GCFW_HI_BUDGET_MB, else 1536 MiB.
+/// Memory all copies may hold: GCFW_HI_BUDGET_MB, else 2560 MiB (a battle
+/// at 4K holds about 1800).
 fn hi_budget() -> usize {
     static B: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *B.get_or_init(|| std::env::var("GCFW_HI_BUDGET_MB").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(1536) << 20)
+    *B.get_or_init(|| std::env::var("GCFW_HI_BUDGET_MB").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(2560) << 20)
 }
 /// largest copy, in pixels
 const HI_MAX_PX: u64 = 1 << 24;

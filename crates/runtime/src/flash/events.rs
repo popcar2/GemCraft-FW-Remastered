@@ -1,6 +1,7 @@
 //! flash.events: Event, MouseEvent, KeyboardEvent and EventDispatcher.
 
 use super::*;
+use crate::global::GlobalVal;
 use crate::gc::Marker;
 use crate::native_any;
 use crate::props;
@@ -578,45 +579,41 @@ fn install_event(c: &mut Classes) {
     sconsts(ee, &[("ERROR", "error")]);
     let ue = define_class("flash.events", "UncaughtErrorEvent", ee);
     sconsts(ue, &[("UNCAUGHT_ERROR", "uncaughtError")]);
-    getter(ue, "error", |_, _| Ok(unsafe { UNCAUGHT }));
+    getter(ue, "error", |_, _| Ok(UNCAUGHT.get()));
     c.uncaught_error_event = ue;
 }
 
 // ------------------------------------------------------------------ uncaught errors
 
 /// what was thrown, while its UncaughtErrorEvent is dispatched
-static mut UNCAUGHT: Val = Val::NULL;
+static UNCAUGHT: GlobalVal = GlobalVal::new(Val::NULL);
 /// LoaderInfo of the game's file, and its uncaughtErrorEvents
-static mut LOADER_INFO: Val = Val::NULL;
-static mut UNCAUGHT_EVENTS: Val = Val::NULL;
+static LOADER_INFO: GlobalVal = GlobalVal::new(Val::NULL);
+static UNCAUGHT_EVENTS: GlobalVal = GlobalVal::new(Val::NULL);
 
 fn trace_uncaught(m: &mut crate::gc::Marker) {
-    unsafe {
-        m.val(UNCAUGHT);
-        m.val(LOADER_INFO);
-        m.val(UNCAUGHT_EVENTS);
+    for v in [&UNCAUGHT, &LOADER_INFO, &UNCAUGHT_EVENTS] {
+        m.val(v.get());
     }
 }
 
 /// The LoaderInfo of the game's own file (the same for every object of it).
 pub fn loader_info() -> Val {
-    unsafe {
-        if LOADER_INFO.is_nullish() {
-            LOADER_INFO = Val::obj(new_obj(cls().loader_info));
-        }
-        LOADER_INFO
+    if LOADER_INFO.get().is_nullish() {
+        LOADER_INFO.set(Val::obj(new_obj(cls().loader_info)));
     }
+    LOADER_INFO.get()
 }
 
 fn install_loader_info(c: &mut Classes) {
     let l = define_class("flash.display", "LoaderInfo", c.event_dispatcher);
     c.loader_info = l;
     c.uncaught_error_events = define_class("flash.events", "UncaughtErrorEvents", c.event_dispatcher);
-    getter(l, "uncaughtErrorEvents", |_, _| unsafe {
-        if UNCAUGHT_EVENTS.is_nullish() {
-            UNCAUGHT_EVENTS = Val::obj(new_obj(cls().uncaught_error_events));
+    getter(l, "uncaughtErrorEvents", |_, _| {
+        if UNCAUGHT_EVENTS.get().is_nullish() {
+            UNCAUGHT_EVENTS.set(Val::obj(new_obj(cls().uncaught_error_events)));
         }
-        Ok(UNCAUGHT_EVENTS)
+        Ok(UNCAUGHT_EVENTS.get())
     });
     vm().root_hooks.push(trace_uncaught);
 }
@@ -624,19 +621,17 @@ fn install_loader_info(c: &mut Classes) {
 /// Tell the game about an error nothing caught, as Flash does: its handler
 /// stops the game and shows the error.
 pub fn uncaught(v: Val) {
-    unsafe {
-        // an error in the handler itself is not reported again
-        if UNCAUGHT_EVENTS.is_nullish() || !UNCAUGHT.is_nullish() {
-            return;
-        }
-        UNCAUGHT = v;
-        let (e, _) = new_event(cls().uncaught_error_event, "uncaughtError", true);
-        if dispatch(UNCAUGHT_EVENTS, e).is_err() {
-            let v = vm().take_pending();
-            eprintln!("[game] uncaught error in the error handler: {}", crate::errors::message_of(v));
-        }
-        UNCAUGHT = Val::NULL;
+    // an error in the handler itself is not reported again
+    if UNCAUGHT_EVENTS.get().is_nullish() || !UNCAUGHT.get().is_nullish() {
+        return;
     }
+    UNCAUGHT.set(v);
+    let (e, _) = new_event(cls().uncaught_error_event, "uncaughtError", true);
+    if dispatch(UNCAUGHT_EVENTS.get(), e).is_err() {
+        let v = vm().take_pending();
+        eprintln!("[game] uncaught error in the error handler: {}", crate::errors::message_of(v));
+    }
+    UNCAUGHT.set(Val::NULL);
 }
 
 fn listener_args(a: &[Val]) -> RF<(*mut Str, Val, bool)> {
