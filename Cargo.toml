@@ -1,0 +1,64 @@
+[workspace]
+resolver = "2"
+members = ["crates/abi", "crates/codegen", "crates/runtime"]
+exclude = ["vendor"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+# Ruffle's SWF/ABC parser, pinned (last revision building on stable rustc 1.99)
+swf = { git = "https://github.com/ruffle-rs/ruffle", rev = "37482e352aa28a395ae7cc83db0a97cf20287f2f" }
+abi = { path = "crates/abi" }
+codegen = { path = "crates/codegen" }
+cranelift-codegen = "0.138"
+cranelift-frontend = "0.138"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
+# miniquad 0.4.11 with one change (vendor/miniquad/src/native/windows/wgl.rs):
+# on Windows it asks for an OpenGL 3.3 context before 3.1. Unpatched, NVIDIA
+# drivers give 3.1 and the GPU renderer falls back to drawing on the CPU.
+[patch.crates-io]
+miniquad = { path = "vendor/miniquad" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = 0
+
+# The code generator runs once (results are cached), so favour size there;
+# the game runtime itself stays at opt-level 3.
+[profile.release.package.cranelift-codegen]
+opt-level = "s"
+[profile.release.package.cranelift-frontend]
+opt-level = "s"
+[profile.release.package.cranelift-entity]
+opt-level = "s"
+[profile.release.package.cranelift-bforest]
+opt-level = "s"
+[profile.release.package.cranelift-control]
+opt-level = "s"
+[profile.release.package.regalloc2]
+opt-level = "s"
+[profile.release.package.swf]
+opt-level = "s"
+[profile.release.package.codegen]
+opt-level = "s"
+
+# For profiling: cargo build --profile profiling
+[profile.profiling]
+inherits = "release"
+strip = false
+debug = 1
+
+[profile.dev]
+panic = "abort"
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
