@@ -1707,9 +1707,6 @@ pub(crate) fn set_pixel32(t: Val, a: &[Val]) -> R {
 }
 
 pub(crate) fn copy_pixels(t: Val, a: &[Val]) -> R {
-    if skipped(t) {
-        return Ok(Val::UNDEF);
-    }
     let src_v = arg(a, 0);
     if src_v.is_nullish() {
         return Err(null_arg("sourceBitmapData"));
@@ -2456,20 +2453,66 @@ fn draw_async(dst: &mut Plane, size: (u32, u32), (d, reads): (crate::render::Dra
     }));
 }
 
-/// While set, draw() and copyPixels() into `SKIP_INTO` do nothing (see
-/// fast::render_mana_bar: drawings no one sees, made again once later).
-pub static SKIP_INTO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// A bitmap as a drawing with a matrix shows it, and where it goes: kept,
+/// since the game draws the same ones every frame.
+struct Shown {
+    source: *const BmpData,
+    version: u64,
+    matrix: [f64; 6],
+    smoothing: bool,
+    /// a BitmapData; the logs that read it keep it alive (see forget_shown)
+    copy: Val,
+    at: (i32, i32),
+}
 
-#[inline]
-fn skipped(t: Val) -> bool {
-    let k = SKIP_INTO.load(std::sync::atomic::Ordering::Relaxed);
-    k != 0 && k == t.0
+thread_local! {
+    static SHOWN: std::cell::RefCell<Vec<Shown>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Most of them kept, and the largest side of one.
+const SHOWN_MAX: usize = 256;
+const SHOWN_SIDE: f64 = 256.0;
+
+/// Before a collection, which does not see the ones kept.
+pub fn forget_shown() {
+    SHOWN.with(|s| s.borrow_mut().clear());
+}
+
+/// `source` drawn alone with `m`: a bitmap of its own and where it goes, or
+/// None if it is not a small one.
+fn shown(source: Val, m: &geom::Mat, smoothing: bool) -> RF<Option<(Val, (i32, i32))>> {
+    let Some(b) = bmp_ptr_lazy(source) else { return Ok(None) };
+    // SAFETY: the bitmap of a live object, only looked at
+    let (w, h, version) = unsafe { ((*b).w, (*b).h, (*b).version) };
+    let matrix = [m.a, m.b, m.c, m.d, m.tx, m.ty];
+    let known = |s: &Shown| s.source == b as *const BmpData && s.version == version && s.matrix == matrix && s.smoothing == smoothing;
+    if let Some(found) = SHOWN.with(|s| s.borrow().iter().find(|s| known(s)).map(|s| (s.copy, s.at))) {
+        return Ok(Some(found));
+    }
+    let r = m.transform_rect(&geom::Rect { x0: 0.0, y0: 0.0, x1: w as f64, y1: h as f64 });
+    let (rw, rh) = (r.x1 - r.x0, r.y1 - r.y0);
+    if !(rw > 0.0 && rh > 0.0 && rw <= SHOWN_SIDE && rh <= SHOWN_SIDE && r.x0.abs() < 1e6 && r.y0.abs() < 1e6) {
+        return Ok(None);
+    }
+    // (a pixel more on each side for smoothed edges)
+    let at = (r.x0.floor() as i32 - 1, r.y0.floor() as i32 - 1);
+    let size = (r.x1.ceil() as i32 + 1 - at.0, r.y1.ceil() as i32 + 1 - at.1);
+    let copy = crate::props::construct(super::cls().bitmap_data, &[Val::int(size.0), Val::int(size.1), Val::TRUE, Val::int(0)])?;
+    let moved = geom::new_matrix(&geom::Mat { tx: m.tx - at.0 as f64, ty: m.ty - at.1 as f64, ..*m });
+    // (its pixels are made now: no log to be drawn into)
+    bmp_q(copy)?.touch();
+    draw(copy, &[source, moved, Val::NULL, Val::NULL, Val::NULL, Val::bool(smoothing)])?;
+    SHOWN.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.len() >= SHOWN_MAX {
+            s.clear();
+        }
+        s.push(Shown { source: b, version, matrix, smoothing, copy, at });
+    });
+    Ok(Some((copy, at)))
 }
 
 fn draw(t: Val, a: &[Val]) -> R {
-    if skipped(t) {
-        return Ok(Val::UNDEF);
-    }
     MADE.with(|m| m.set((m.get().0 + 1, m.get().1)));
     let source = arg(a, 0);
     if source.is_nullish() {
@@ -2490,18 +2533,22 @@ fn draw(t: Val, a: &[Val]) -> R {
     };
     // a bitmap placed 1:1 onto one that is redrawn from its sprite log (GPU):
     // a copyPixels, which goes in the log (every frame the walls are drawn
-    // over the monsters; the whole layer was made on the CPU for it)
+    // over the monsters; the whole layer was made on the CPU for it). A
+    // small one drawn scaled (Swarm Queen eggs) is made alone, then copied
     if dst.log.is_some() && mode == crate::render::paint::B_NORMAL && crate::render::gpu::active() {
         let whole = |v: f64| v == v.round() && v.abs() < 1e6;
         let placed = (matrix.a, matrix.b, matrix.c, matrix.d) == (1.0, 0.0, 0.0, 1.0) && whole(matrix.tx) && whole(matrix.ty);
         let plain = cx.mul == CxForm::IDENTITY.mul && cx.add == CxForm::IDENTITY.add;
-        if placed && plain && bmp_ptr_lazy(source).is_some_and(|b| b as *const BmpData != dst as *const BmpData) {
-            let (x0, y0, x1, y1) = (clip.x0.max(0), clip.y0.max(0), clip.x1.min(w), clip.y1.min(h));
-            if x0 >= x1 || y0 >= y1 {
-                return Ok(Val::UNDEF);
+        if plain && bmp_ptr_lazy(source).is_some_and(|b| b as *const BmpData != dst as *const BmpData) {
+            let from = if placed { Some((source, (matrix.tx as i32, matrix.ty as i32))) } else { shown(source, &matrix, smoothing)? };
+            if let Some((from, (tx, ty))) = from {
+                let (x0, y0, x1, y1) = (clip.x0.max(0), clip.y0.max(0), clip.x1.min(w), clip.y1.min(h));
+                if x0 >= x1 || y0 >= y1 {
+                    return Ok(Val::UNDEF);
+                }
+                let rect = ((x0 - tx) as f64, (y0 - ty) as f64, (x1 - x0) as f64, (y1 - y0) as f64);
+                return copy_pixels_core(t, dst, from, rect, (x0 as f64, y0 as f64), Val::NULL, (0.0, 0.0), true);
             }
-            let rect = (x0 as f64 - matrix.tx, y0 as f64 - matrix.ty, (x1 - x0) as f64, (y1 - y0) as f64);
-            return copy_pixels_core(t, dst, source, rect, (x0 as f64, y0 as f64), Val::NULL, (0.0, 0.0), true);
         }
     }
     static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

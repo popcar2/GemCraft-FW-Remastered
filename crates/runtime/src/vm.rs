@@ -409,6 +409,7 @@ impl Vm {
     /// collection freed, if its sweep finished only now.
     pub fn collect(&mut self) -> (usize, usize) {
         crate::flash::display::before_collect();
+        crate::flash::bitmapdata::forget_shown();
         let before = self.heap.finish_sweep();
         let t0 = crate::window::hitch_clock();
         self.heap.marked = !self.heap.marked;
