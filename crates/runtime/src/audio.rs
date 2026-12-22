@@ -31,6 +31,37 @@ fn mp3_of(id: u16) -> Option<(&'static [u8], usize, usize)> {
     Some((&s.data[2..], seek, s.num_samples as usize))
 }
 
+/// Bytes of the MP3 frame a header starts (layer III), if it is one.
+fn frame_size(h: &[u8]) -> Option<usize> {
+    let &[0xff, b, c, _, ..] = h else { return None };
+    if b & 0xe6 != 0xe2 {
+        return None;
+    }
+    let mpeg1 = b & 0x18 == 0x18;
+    let rates: [usize; 16] = match mpeg1 {
+        true => [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0],
+        false => [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0],
+    };
+    let hz = [44100, 48000, 32000].get((c >> 2 & 3) as usize)? >> match b >> 3 & 3 {
+        3 => 0,
+        2 => 1,
+        0 => 2,
+        _ => return None,
+    };
+    let kbps = rates[(c >> 4) as usize];
+    (kbps != 0).then(|| (if mpeg1 { 144 } else { 72 }) * kbps * 1000 / hz + (c >> 1 & 1) as usize)
+}
+
+/// Where the last whole frame ends: the decoder skips a frame followed by
+/// something else, and the game's music ends in padding.
+fn frames_end(data: &[u8]) -> usize {
+    let mut at = 0;
+    while let Some(n) = frame_size(&data[at..]).filter(|n| at + n <= data.len()) {
+        at += n;
+    }
+    if at == 0 { data.len() } else { at }
+}
+
 /// Decodes MP3 frames one at a time.
 struct Mp3 {
     data: &'static [u8],
@@ -42,6 +73,7 @@ struct Mp3 {
 
 impl Mp3 {
     fn new(data: &'static [u8]) -> Mp3 {
+        let data = &data[..frames_end(data)];
         Mp3 { data, at: 0, dec: nanomp3::Decoder::new(), buf: vec![0; nanomp3::MAX_SAMPLES_PER_FRAME], rate: 44100 }
     }
 
