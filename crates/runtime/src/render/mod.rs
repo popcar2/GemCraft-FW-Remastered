@@ -126,9 +126,12 @@ impl<'a> Target<'a> {
 pub enum Mode {
     /// a display-list child: its own transform, visibility, filters...
     Normal,
-    /// the object given to BitmapData.draw or used as a mask: drawn with the
-    /// given matrix only
+    /// the stage, or an object used as a mask: drawn with the given matrix
+    /// only
     Root,
+    /// the object given to BitmapData.draw: the given matrix, and its own
+    /// filters (the game tints houses and stashes that way)
+    Drawn,
 }
 
 pub struct Renderer {
@@ -746,7 +749,7 @@ impl Renderer {
         let ob = unsafe { &*o };
         let d = disp(ob);
         let (mut m, cx) = match mode {
-            Mode::Root => (*pm, *pcx),
+            Mode::Root | Mode::Drawn => (*pm, *pcx),
             Mode::Normal => {
                 if !d.visible || d.is_mask {
                     self.passing(t);
@@ -767,7 +770,8 @@ impl Renderer {
         }
         if !t.clip.is_empty() {
             let normal = mode == Mode::Normal && !self.mask_mode;
-            let filters: Vec<Filter> = if normal {
+            let filtered = mode != Mode::Root && !self.mask_mode;
+            let filters: Vec<Filter> = if filtered {
                 d.filters.iter().filter_map(|f| filters::from_val(*f)).map(|f| f.scaled(self.scale, self.scale)).collect()
             } else {
                 Vec::new()
@@ -775,7 +779,7 @@ impl Renderer {
             let blend_mode = if normal { d.blend } else { B_NORMAL };
             let has_mask = normal && !d.mask.is_null();
             // (the still-part cache decides the same way)
-            if normal && still::layered(d, &cx, !filters.is_empty()) {
+            if (normal && still::layered(d, &cx, !filters.is_empty())) || !filters.is_empty() {
                 self.render_layered(o, &m, &cx, &filters, blend_mode, has_mask, t);
             } else {
                 self.render_content(o, &m, &cx, t);
@@ -1058,6 +1062,19 @@ pub fn reach_bounds(o: *mut Obj, m: &Mat, scale: f64, interp: bool, depth: u32) 
             }
         }
         r.union(&cr);
+    }
+    r
+}
+
+/// Where BitmapData.draw of `o` with `m` can reach: `reach_bounds`, grown by
+/// the object's own filters.
+pub fn drawn_bounds(o: *mut Obj, m: &Mat, scale: f64) -> Rect {
+    let mut r = reach_bounds(o, m, scale, false, 0);
+    if !r.is_empty_bounds() {
+        for f in disp(unsafe { &*o }).filters.iter().filter_map(|f| filters::from_val(*f)) {
+            let (l, t, rr, b) = f.scaled(scale, scale).margins();
+            r = Rect { x0: r.x0 - l, y0: r.y0 - t, x1: r.x1 + rr, y1: r.y1 + b };
+        }
     }
     r
 }
@@ -1716,7 +1733,7 @@ pub fn draw_into(dst: &mut [u32], w: i32, h: i32, source: Val, matrix: &Mat, cx:
         r
     };
     let src = Shared(o);
-    let b = reach_bounds(o, matrix, scale, false, 0);
+    let b = drawn_bounds(o, matrix, scale);
     if mode <= B_LAYER {
         // large drawings are drawn in bands on the render pool; the object's
         // bounds decide (filters inside may reach a little further, which
@@ -1725,7 +1742,7 @@ pub fn draw_into(dst: &mut [u32], w: i32, h: i32, source: Val, matrix: &Mat, cx:
         let big = !area.is_empty() && (area.w() as i64) * (area.h() as i64) >= BIG_DRAW;
         let threads = if big { draw_threads() } else { 1 };
         let t0 = stats::start();
-        in_bands(dst, w, (0, 0), clip, threads, &make, &|r, t| r.render_object(src.get(), matrix, cx, t, Mode::Root));
+        in_bands(dst, w, (0, 0), clip, threads, &make, &|r, t| r.render_object(src.get(), matrix, cx, t, Mode::Drawn));
         stats::add(13, t0);
     } else {
         // a blend mode applies within the object's bounds (plus a pixel of
@@ -1738,7 +1755,7 @@ pub fn draw_into(dst: &mut [u32], w: i32, h: i32, source: Val, matrix: &Mat, cx:
         let big = (area.w() as i64) * (area.h() as i64) >= BIG_DRAW;
         let threads = if big { draw_threads() } else { 1 };
         let t0 = stats::start();
-        in_bands(&mut buf, area.w(), (area.x0, area.y0), area, threads, &make, &|r, t| r.render_object(src.get(), matrix, cx, t, Mode::Root));
+        in_bands(&mut buf, area.w(), (area.x0, area.y0), area, threads, &make, &|r, t| r.render_object(src.get(), matrix, cx, t, Mode::Drawn));
         stats::add(13, t0);
         let mut t = Target::new(dst, w, h);
         t.clip = clip;
@@ -1878,7 +1895,7 @@ pub fn gather(dst: *mut crate::flash::bitmapdata::BmpData, (w, h): (i32, i32), s
         return Some((d, Vec::new()));
     }
     prepare_(o, false);
-    let b = reach_bounds(o, matrix, scale, false, 0);
+    let b = drawn_bounds(o, matrix, scale);
     if mode > B_LAYER {
         d.area = IRect::cover(b.x0 - 1.0, b.y0 - 1.0, b.x1 + 1.0, b.y1 + 1.0).intersect(&clip);
         if d.area.is_empty() {
@@ -1889,7 +1906,7 @@ pub fn gather(dst: *mut crate::flash::bitmapdata::BmpData, (w, h): (i32, i32), s
     r.hires = hires;
     r.collect = Some(Collect::default());
     let mut t = Target { px: &mut [], w, ox: 0, oy: 0, clip: d.area };
-    r.render_object(o, matrix, cx, &mut t, Mode::Root);
+    r.render_object(o, matrix, cx, &mut t, Mode::Drawn);
     let c = r.collect.take().unwrap();
     if c.failed || c.reads.contains(&dst) {
         return None;

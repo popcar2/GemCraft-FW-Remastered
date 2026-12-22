@@ -2532,7 +2532,7 @@ fn draw(t: Val, a: &[Val]) -> R {
         // drawing (see render::lanczos)
         const REACH: f64 = 5.0;
         let o = source.as_obj().unwrap() as *const Obj as *mut Obj;
-        let b = crate::render::reach_bounds(o, &matrix, 1.0, false, 0);
+        let b = crate::render::drawn_bounds(o, &matrix, 1.0);
         if !b.is_empty_bounds() {
             let x0 = ((b.x0 - REACH).floor() as i32).max(clip.x0);
             let y0 = ((b.y0 - REACH).floor() as i32).max(clip.y0);
@@ -2588,7 +2588,7 @@ fn drawn_reach(source: Val, m: &geom::Mat) -> Option<geom::Rect> {
     }
     let o = source.as_obj()?;
     super::display::try_disp(source)?;
-    let r = crate::render::reach_bounds(o as *const Obj as *mut Obj, m, 1.0, false, 0);
+    let r = crate::render::drawn_bounds(o as *const Obj as *mut Obj, m, 1.0);
     let ok = |v: f64| v.is_finite();
     (ok(r.x0) && ok(r.y0) && ok(r.x1) && ok(r.y1)).then_some(r)
 }

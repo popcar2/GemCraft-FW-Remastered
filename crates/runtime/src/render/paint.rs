@@ -205,6 +205,8 @@ pub const B_HARDLIGHT: u8 = 13;
 /// Integer arithmetic with the same results as `blend_float`: every
 /// channel is N/255 rounded, where N is an exact integer that can never sit
 /// on a rounding tie, so the float version's tiny errors never matter.
+/// Multiply rounds each of its products down, as Flash does: the world map
+/// is tinted with 160 faint strokes per tile, which came out too light.
 #[inline]
 pub fn blend(mode: u8, d: u32, s: u32) -> u32 {
     match mode {
@@ -219,8 +221,10 @@ pub fn blend(mode: u8, d: u32, s: u32) -> u32 {
             let (sa, da) = ((s >> 24) as i32, (d >> 24) as i32);
             let ch = |sh: u32| -> u32 {
                 let (sc, dc) = (((s >> sh) & 0xFF) as i32, ((d >> sh) & 0xFF) as i32);
+                if mode == B_MULTIPLY {
+                    return (sc * dc / 255 + sc * (255 - da) / 255 + dc * (255 - sa) / 255).min(255) as u32;
+                }
                 let both = match mode {
-                    B_MULTIPLY => sc * dc,
                     B_SCREEN => sc * da + dc * sa - sc * dc,
                     B_LIGHTEN => (sc * da).max(dc * sa),
                     B_DARKEN => (sc * da).min(dc * sa),
@@ -252,9 +256,9 @@ pub fn blend(mode: u8, d: u32, s: u32) -> u32 {
     }
 }
 
-/// `blend` for multiply with the four channels in 32-bit lanes. Alpha
-/// follows the same formula as the colors there: sa * da + sa * (255 - da)
-/// + da * (255 - sa) is the alpha of every separable blend.
+/// `blend` for multiply with the four channels in 32-bit lanes. Alpha's
+/// products are the colors' (sa * da + sa * (255 - da) + da * (255 - sa)),
+/// but it is their sum that is divided, rounded.
 #[cfg(all(target_arch = "x86_64", target_feature = "sse4.1"))]
 #[inline]
 unsafe fn multiply_sse(d: u32, s: u32) -> u32 {
@@ -267,15 +271,12 @@ unsafe fn multiply_sse(d: u32, s: u32) -> u32 {
     let k255 = _mm_set1_epi32(255);
     let sa = _mm_shuffle_epi32(sv, 0xFF);
     let da = _mm_shuffle_epi32(dv, 0xFF);
-    // sc * dc + sc * (255 - da) + dc * (255 - sa)
-    let n = _mm_add_epi32(
-        _mm_mullo_epi32(sv, dv),
-        _mm_add_epi32(_mm_mullo_epi32(sv, _mm_sub_epi32(k255, da)), _mm_mullo_epi32(dv, _mm_sub_epi32(k255, sa))),
-    );
-    let n = _mm_min_epi32(_mm_max_epi32(n, _mm_setzero_si128()), _mm_set1_epi32(255 * 255));
-    // (n + 127) / 255, exactly (see the test)
-    let x = _mm_add_epi32(n, _mm_set1_epi32(127));
-    let q = _mm_srli_epi32(_mm_add_epi32(_mm_add_epi32(x, _mm_set1_epi32(1)), _mm_srli_epi32(x, 8)), 8);
+    // x / 255 rounded down, for x up to 255 * 255 + 127
+    let div = |x: __m128i| _mm_srli_epi32(_mm_add_epi32(_mm_add_epi32(x, _mm_set1_epi32(1)), _mm_srli_epi32(x, 8)), 8);
+    let (x, y, z) = (_mm_mullo_epi32(sv, dv), _mm_mullo_epi32(sv, _mm_sub_epi32(k255, da)), _mm_mullo_epi32(dv, _mm_sub_epi32(k255, sa)));
+    let color = _mm_add_epi32(div(x), _mm_add_epi32(div(y), div(z)));
+    let alpha = div(_mm_add_epi32(_mm_add_epi32(x, _mm_add_epi32(y, z)), _mm_set1_epi32(127)));
+    let q = _mm_blend_epi16(color, alpha, 0b1100_0000);
     let w = _mm_packus_epi32(q, q);
     _mm_cvtsi128_si32(_mm_packus_epi16(w, w)) as u32
 }
@@ -295,15 +296,18 @@ pub fn multiply_row(dst: &mut [u32], src: &[u32]) {
             let dp = _mm_loadu_si128(dst.as_ptr().add(i) as *const __m128i);
             let (sa, da) = (_mm_srli_epi32(sp, 24), _mm_srli_epi32(dp, 24));
             let (isa, ida) = (_mm_sub_epi32(ff, sa), _mm_sub_epi32(ff, da));
+            let div = |x: __m128i| _mm_srli_epi32(_mm_add_epi32(_mm_add_epi32(x, _mm_set1_epi32(1)), _mm_srli_epi32(x, 8)), 8);
             let mut out = _mm_setzero_si128();
             for j in 0..4 {
                 let sh = _mm_cvtsi32_si128(8 * j);
                 let sc = _mm_and_si128(_mm_srl_epi32(sp, sh), ff);
                 let dc = _mm_and_si128(_mm_srl_epi32(dp, sh), ff);
-                let n = _mm_add_epi32(_mm_mullo_epi32(sc, dc), _mm_add_epi32(_mm_mullo_epi32(sc, ida), _mm_mullo_epi32(dc, isa)));
-                let n = _mm_min_epi32(_mm_max_epi32(n, _mm_setzero_si128()), _mm_set1_epi32(255 * 255));
-                let x = _mm_add_epi32(n, _mm_set1_epi32(127));
-                let q = _mm_srli_epi32(_mm_add_epi32(_mm_add_epi32(x, _mm_set1_epi32(1)), _mm_srli_epi32(x, 8)), 8);
+                let (x, y, z) = (_mm_mullo_epi32(sc, dc), _mm_mullo_epi32(sc, ida), _mm_mullo_epi32(dc, isa));
+                let q = if j < 3 {
+                    _mm_min_epi32(_mm_add_epi32(div(x), _mm_add_epi32(div(y), div(z))), ff)
+                } else {
+                    div(_mm_add_epi32(_mm_add_epi32(x, _mm_add_epi32(y, z)), _mm_set1_epi32(127)))
+                };
                 out = _mm_or_si128(out, _mm_sll_epi32(q, sh));
             }
             // a source with alpha 0 leaves the destination as it is
@@ -341,8 +345,13 @@ pub fn blend_float(mode: u8, d: u32, s: u32) -> u32 {
             let mut out = 0u32;
             for sh in [16u32, 8, 0] {
                 let (sc, dc) = (f(s, sh), f(d, sh));
+                if mode == B_MULTIPLY {
+                    // (a product that is a whole number must stay one)
+                    let down = |v: f32| (v * 255.0 + 1e-3) as u32;
+                    out |= (down(sc * dc) + down(sc * (1.0 - da)) + down(dc * (1.0 - sa))).min(255) << sh;
+                    continue;
+                }
                 let both = match mode {
-                    B_MULTIPLY => sc * dc,
                     B_SCREEN => sc * da + dc * sa - sc * dc,
                     B_LIGHTEN => (sc * da).max(dc * sa),
                     B_DARKEN => (sc * da).min(dc * sa),
