@@ -930,11 +930,6 @@ impl BmpData {
         known.then_some(c)
     }
 
-    /// (debugging) operations in the log, waiting, has a copy
-    pub fn dbg_state(&self) -> (Option<usize>, bool, bool) {
-        (self.log.as_ref().map(|l| l.ops.len()), self.lazy, self.hi.is_some())
-    }
-
     /// The pixels, decoding a library bitmap on first access.
     pub fn pixels(&mut self) -> &mut Vec<u32> {
         self.decode();
@@ -1728,16 +1723,6 @@ pub(crate) fn copy_pixels(t: Val, a: &[Val]) -> R {
     copy_pixels_core(t, dst, src_v, (sx, sy, sw, sh), (dx, dy), alpha_v, alpha_pt, merge)
 }
 
-/// copyPixels(src, rect, point, null, null, true) into `dst` (the
-/// BitmapData of `t`) with the rectangle and point already read: what
-/// copy_pixels does after reading its arguments.
-pub(crate) fn copy_pixels_merge(t: Val, dst: &'static mut BmpData, src_v: Val, rect: (f64, f64, f64, f64), point: (f64, f64)) -> R {
-    if src_v.is_nullish() {
-        return Err(null_arg("sourceBitmapData"));
-    }
-    copy_pixels_core(t, dst, src_v, rect, point, Val::NULL, (0.0, 0.0), true)
-}
-
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
 fn copy_pixels_core(t: Val, dst: &'static mut BmpData, src_v: Val, (sx, sy, sw, sh): (f64, f64, f64, f64), (dx, dy): (f64, f64), alpha_v: Val, alpha_pt: (f64, f64), merge: bool) -> R {
@@ -1790,10 +1775,6 @@ pub(crate) struct Prepped {
     feeds: Vec<*mut BmpData>,
 }
 impl Prepped {
-    /// The room it took, to be used again.
-    pub fn into_buf(self) -> Vec<Prep> {
-        self.p
-    }
 }
 unsafe impl Send for Prepped {}
 unsafe impl Sync for Prepped {}

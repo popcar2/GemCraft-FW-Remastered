@@ -212,41 +212,6 @@ impl Pool {
 }
 
 impl Pool {
-    /// Run `helper` on the pool threads (those that wake up in time) while
-    /// the caller runs `main`; `helper` must return once `stop` is set,
-    /// which happens when `main` returns. Returns `main`'s result. Without
-    /// threads to spare (no workers, or a job already running) only `main`
-    /// runs: it must be able to do all the work itself.
-    pub fn alongside<R>(&self, helper: &(dyn Fn() + Sync), stop: &AtomicBool, main: impl FnOnce() -> R) -> R {
-        let Ok(_one) = (if self.workers == 0 || super::work::in_task() { Err(()) } else { self.busy.try_lock().map_err(|_| ()) }) else {
-            return main();
-        };
-        let each = |_: usize| helper();
-        let f: &(dyn Fn(usize) + Sync) = &each;
-        // erase the lifetime: nothing uses `f` after the wait below
-        let fp: *const (dyn Fn(usize) + Sync + 'static) = unsafe { std::mem::transmute(f) };
-        let it = Arc::new(Items {
-            f: fp,
-            n: self.workers,
-            next: AtomicUsize::new(0),
-            done: AtomicUsize::new(0),
-            active: AtomicUsize::new(0),
-            closed: AtomicBool::new(false),
-        });
-        {
-            let mut s = self.state.lock().unwrap();
-            s.job = Some(Posted::Items(it.clone()));
-            s.generation += 1;
-            self.wake.notify_all();
-        }
-        let r = main();
-        stop.store(true, Ordering::SeqCst);
-        it.closed.store(true, Ordering::SeqCst);
-        while it.active.load(Ordering::SeqCst) != 0 {
-            std::hint::spin_loop();
-        }
-        r
-    }
 }
 
 /// Run `f(i)` for i in 0..n on the render pool (see `Pool::items`).
@@ -271,11 +236,6 @@ pub fn pool() -> &'static Pool {
 /// number of threads when `f` writes only to its own indices.
 pub fn par_for(n: usize, piece: usize, f: &(dyn Fn(std::ops::Range<usize>) + Sync)) {
     par_for_with(n, piece, f, true)
-}
-
-/// As par_for, for work that looks at no pixels (see Pool::run_no_pixels).
-pub fn par_for_no_pixels(n: usize, piece: usize, f: &(dyn Fn(std::ops::Range<usize>) + Sync)) {
-    par_for_with(n, piece, f, false)
 }
 
 fn par_for_with(n: usize, piece: usize, f: &(dyn Fn(std::ops::Range<usize>) + Sync), pixels: bool) {

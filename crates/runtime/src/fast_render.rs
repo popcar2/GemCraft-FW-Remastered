@@ -150,7 +150,6 @@ struct Sheets {
     rects: &'static [Val],
     bases: &'static [Val],
 }
-unsafe impl Sync for Sheets {}
 
 struct Sprite {
     src: Val,
@@ -215,8 +214,6 @@ struct Env {
     bodies_only: bool,
     shields: bool,
 }
-unsafe impl Sync for Env {}
-unsafe impl Sync for Stamp {}
 
 /// The copies one piece of a list of monsters makes, a list for each pass.
 type Passes = [Vec<Draw>; 3];
@@ -227,33 +224,28 @@ fn gather(list: &[Val], shown: &[bool], f: &(dyn Fn(&[Val], &Mon, &mut Passes) -
     let n = list.len();
     let mut out: Vec<Passes> = (0..n.div_ceil(PIECE)).map(|_| Default::default()).collect();
     let bad = AtomicBool::new(false);
-    let to = pool::SharedMut(out.as_mut_ptr());
-    let from = pool::SharedMut(list.as_ptr() as *mut Val);
-    let work = |c: usize| {
-        // SAFETY: each piece is written by the thread that took it
-        let (p, list) = unsafe { (&mut *to.ptr().add(c), std::slice::from_raw_parts(from.ptr(), n)) };
+    each(n > PIECE, &mut out, &|c, p| {
         for i in c * PIECE..((c + 1) * PIECE).min(n) {
-            if !shown[i] {
-                continue;
-            }
-            let ok = (|| {
+            let ok = !shown[i] || (|| {
                 let o = list[i].as_obj()?;
                 f(&o.slots, MON.get(o.class, MONSTER_NAME, Mon::resolve)?, p)
-            })();
-            if ok.is_none() {
+            })().is_some();
+            if !ok {
                 bad.store(true, Ordering::Relaxed);
                 return;
             }
         }
-    };
-    if n <= PIECE {
-        for c in 0..out.len() {
-            work(c);
-        }
-    } else {
-        pool::items(out.len(), &work);
-    }
+    });
     (!bad.load(Ordering::Relaxed)).then_some(out)
+}
+
+/// `f` on every item of `v` with its place, on the render pool if `pooled`.
+fn each<T: Send>(pooled: bool, v: &mut [T], f: &(dyn Fn(usize, &mut T) + Sync)) {
+    if pooled {
+        pool::par_chunks(v, 1, &|i, t| f(i, &mut t[0]));
+    } else {
+        v.iter_mut().enumerate().for_each(|(i, t)| f(i, t));
+    }
 }
 
 /// The copies `parts` into `dst`, in order.
@@ -265,21 +257,11 @@ fn commit(dst: Val, parts: &[&[Draw]]) -> RF<()> {
     let b = bd::bmp_q(dst)?;
     if Batch::ok(b, n) {
         let mut made: Vec<Option<Prepped>> = parts.iter().map(|_| None).collect();
-        let to = pool::SharedMut(made.as_mut_ptr());
         let bp = pool::SharedMut(b as *mut bd::BmpData);
-        let from = pool::SharedMut(parts.as_ptr() as *mut &[Draw]);
-        let work = |c: usize| {
-            // SAFETY: each entry is written by one thread; the bitmap and
-            // the copies are only read
-            unsafe { *to.ptr().add(c) = Some(Prepped::make(bp.ptr(), dst, *from.ptr().add(c), Vec::new())) };
-        };
-        if n < 512 {
-            for c in 0..parts.len() {
-                work(c);
-            }
-        } else {
-            pool::items(parts.len(), &work);
-        }
+        each(n >= 512, &mut made, &|c, m| {
+            // SAFETY: until every part is made, the bitmap is only read
+            *m = Some(unsafe { Prepped::make(bp.ptr(), dst, parts[c], Vec::new()) });
+        });
         let made: Vec<Prepped> = made.into_iter().flatten().collect();
         if made.iter().all(|p| p.ok) {
             Batch::commit(b, &made.iter().collect::<Vec<_>>());

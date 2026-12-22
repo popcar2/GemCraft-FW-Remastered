@@ -109,43 +109,6 @@ pub fn qsort<T, E>(slice: &mut [T], cmp: &mut impl FnMut(&T, &T) -> Result<Order
     qsort(snd, cmp)
 }
 
-/// `slice[0]` as `qsort` leaves it, the rest in some order: the same steps,
-/// but only into the part that holds the first place (the parts are sorted
-/// apart, so the others do not change it).
-pub fn qsort_first<T, E>(mut slice: &mut [T], cmp: &mut impl FnMut(&T, &T) -> Result<Ordering, E>) -> Result<(), E> {
-    loop {
-        if slice.len() <= 3 {
-            return qsort(slice, cmp);
-        }
-        slice.swap(0, slice.len() / 2);
-        let mut left = 0;
-        let mut right = slice.len();
-        loop {
-            loop {
-                left += 1;
-                if left >= slice.len() || cmp(&slice[left], &slice[0])?.is_gt() {
-                    break;
-                }
-            }
-            loop {
-                right -= 1;
-                if right == 0 || cmp(&slice[right], &slice[0])?.is_lt() {
-                    break;
-                }
-            }
-            if right < left {
-                break;
-            }
-            slice.swap(left, right);
-        }
-        slice.swap(0, right);
-        if right == 0 {
-            return Ok(());
-        }
-        slice = &mut slice[..right];
-    }
-}
-
 // Each key as one integer ordered as the comparison below orders
 // them (equal integers: equal), so the sort makes the same
 // comparisons with the same results: undefined elements last (all

@@ -12,8 +12,6 @@
 //! GCFW_STATE_LOG=1: hash the game's state after every frame, to compare a
 //! run with the ports against one without them.
 
-use std::sync::atomic::Ordering;
-
 use swf::avm2::types::AbcFile;
 
 use crate::gc::Val;
@@ -42,11 +40,12 @@ const ENTRIES: &[Entry] = &[
 
 const N: usize = ENTRIES.len();
 /// the translated methods
-static mut ORIG: [Option<CompiledFn>; N] = [None; N];
+static ORIG: [std::sync::OnceLock<CompiledFn>; N] = [const { std::sync::OnceLock::new() }; N];
 
 #[inline(always)]
 fn orig(k: usize) -> CompiledFn {
-    unsafe { ORIG[k].unwrap_unchecked() }
+    // (set before the port of it can be called: see overrides)
+    *ORIG[k].get().expect("no translated method")
 }
 
 /// The replacements for methods of `abc`, by method index; `code` holds the
@@ -79,24 +78,11 @@ pub fn overrides(abc: &AbcFile, code: &[Option<CompiledFn>]) -> Vec<Option<Compi
             }
         };
         let Some(f) = code[mi] else { continue };
-        unsafe { ORIG[k] = Some(f) };
+        let _ = ORIG[k].set(f);
         out[mi] = Some(e.fast);
     }
     out
 }
-
-/// After every game frame.
-pub fn frame_end() {}
-
-/// Finish deferred work.
-pub fn flush_anim() {}
-
-/// Stop work ahead of time (before a collection).
-pub fn stop_warm() {}
-
-/// The Monster class, once a monster was made (vm::alloc puts its object
-/// in a slab: region.rs).
-pub static MONSTER_CLASS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 // ------------------------------------------------------------------ values
 
@@ -147,59 +133,6 @@ fn atan2(y: f64, x: f64) -> f64 {
     via_val(libm::atan2(y, x))
 }
 
-/// MathToolbox.convertCoord(l1, l2, l3, l4, l5) = l4 + (l3-l1)/(l2-l1)*(l5-l4)
-#[inline(always)]
-fn convert_coord(l1: f64, l2: f64, l3: f64, l4: f64, l5: f64) -> f64 {
-    l4 + (l3 - l1) / (l2 - l1) * (l5 - l4)
-}
-
-/// The frame of angle `a` in a 32-frame sheet: 1 + floor(convertCoord(-PI, PI, a, 0, 31.99)).
-#[inline(always)]
-fn angle_frame(a: f64) -> f64 {
-    1.0 + libm::floor(convertCoord_angle(a))
-}
-
-#[allow(non_snake_case)]
-#[inline(always)]
-fn convertCoord_angle(a: f64) -> f64 {
-    convert_coord(-PI, PI, a, 0.0, 31.99)
-}
-
-/// The translated `%` of two doubles.
-#[inline(always)]
-fn modulo(a: f64, b: f64) -> Val {
-    let ia = sat_i32(a);
-    let ib = sat_i32(b);
-    if (ia as f64).to_bits() == a.to_bits() && (ib as f64).to_bits() == b.to_bits() && ia >= 0 && ib > 0 {
-        raw(((ia as u32) % (ib as u32)) as i32 as f64)
-    } else {
-        Val(abi::double(a % b))
-    }
-}
-
-/// fcvt_to_sint_sat
-#[inline(always)]
-fn sat_i32(f: f64) -> i32 {
-    // Rust's `as` saturates and maps NaN to 0, as Cranelift's does
-    f as i32
-}
-
-// ------------------------------------------------------------------ objects
-
-#[inline(always)]
-unsafe fn obj<'a>(v: u64) -> Option<&'a mut Obj> {
-    Val(v).as_obj()
-}
-
-/// The elements of the Array in `v`, if it is one with at least `n` of them.
-#[inline(always)]
-unsafe fn array<'a>(v: Val, n: usize) -> Option<&'a mut Vec<Val>> {
-    match &mut v.as_obj()?.kind {
-        ObjKind::Array(a) if a.len() >= n => Some(&mut *(a as *mut Vec<Val>)),
-        _ => None,
-    }
-}
-
 /// Slot index of field `name` in `t` (a single slot of that name of `kind`).
 fn slot_of(t: &crate::object::Traits, name: &str, kind: u8) -> Option<usize> {
     let n = crate::vm::vm().intern(name);
@@ -217,8 +150,6 @@ fn slot_of(t: &crate::object::Traits, name: &str, kind: u8) -> Option<usize> {
 macro_rules! layout {
     ($ty:ident { $($f:ident: $name:expr, $kind:expr;)* } statics { $($s:ident: $sname:expr, $skind:expr;)* }) => {
         struct $ty {
-            #[allow(dead_code)]
-            class: *mut ClassRt,
             $($f: usize,)*
             $($s: usize,)*
         }
@@ -227,12 +158,7 @@ macro_rules! layout {
                 let it = unsafe { &(*c).itraits };
                 #[allow(unused_variables)]
                 let ct = unsafe { &(*c).ctraits };
-                Some($ty { class: c, $($f: slot_of(it, $name, $kind)?,)* $($s: slot_of(ct, $sname, $skind)?,)* })
-            }
-            /// bit k: slots 8k..8k+7 hold some of the fields
-            #[allow(dead_code)]
-            fn lines(&self) -> u64 {
-                0 $(| 1u64 << (self.$f / 8).min(63))*
+                Some($ty { $($f: slot_of(it, $name, $kind)?,)* $($s: slot_of(ct, $sname, $skind)?,)* })
             }
         }
     };
@@ -240,8 +166,6 @@ macro_rules! layout {
 
 /// A layout resolved once, for the first object of the class met.
 struct LayoutCell<T>(std::sync::OnceLock<Option<(usize, T)>>);
-// (a class pointer and slot numbers, only read)
-unsafe impl<T> Sync for LayoutCell<T> {}
 
 impl<T> LayoutCell<T> {
     const fn new() -> Self {
@@ -362,20 +286,22 @@ fn ret(r: RF<Val>) -> u64 {
 
 /// A class object by its short name (None unless exactly one class has it).
 fn class_named(n: &str) -> Option<Val> {
-    static mut SEEN: Vec<(String, u64)> = Vec::new();
-    // (the game thread only)
-    let seen = unsafe { &mut *std::ptr::addr_of_mut!(SEEN) };
-    if let Some((_, c)) = seen.iter().find(|(k, _)| k == n) {
-        return Some(Val(*c));
+    thread_local! {
+        static SEEN: std::cell::RefCell<Vec<(String, Val)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    if let Some(c) = SEEN.with(|s| s.borrow().iter().find(|(k, _)| k == n).map(|(_, c)| *c)) {
+        return Some(c);
     }
     let suffix = format!("::{n}");
     let mut it = crate::vm::vm().classes_by_name.iter().filter(|(k, _)| k.ends_with(&suffix) || k.as_str() == n);
     let (_, &c) = it.next()?;
-    if it.next().is_some() || unsafe { (*c).class_obj.is_null() } {
+    // SAFETY: classes are never freed
+    let c = unsafe { (*c).class_obj };
+    if it.next().is_some() || c.is_null() {
         return None;
     }
-    let v = Val::obj(unsafe { (*c).class_obj });
-    seen.push((n.to_string(), v.0));
+    let v = Val::obj(c);
+    SEEN.with(|s| s.borrow_mut().push((n.to_string(), v)));
     Some(v)
 }
 
@@ -522,26 +448,17 @@ fn call_on(o: Val, name: &str, args: &[Val]) -> RF<Val> {
 
 /// A static member of the game's GV class.
 fn gv(name: &str) -> RF<Val> {
-    static mut GV: u64 = 0;
+    thread_local! {
+        static GV: std::cell::Cell<Val> = const { std::cell::Cell::new(Val::NULL) };
+    }
     let v = crate::vm::vm();
-    unsafe {
-        if GV == 0 {
-            let ns = v.ns_public_uri("com.giab.games.gcfw");
-            match props::get_global(v.intern("GV"), &NsSpec::One(ns))? {
-                Some(g) => GV = g.0,
-                None => return Err(crate::errors::throw_error(crate::errors::ErrKind::Reference, "Error #1065: Variable GV is not defined.")),
-            }
-        }
-        props::get_public(Val(GV), v.intern(name))
+    let mut g = GV.with(|g| g.get());
+    if g.is_nullish() {
+        let ns = v.ns_public_uri("com.giab.games.gcfw");
+        g = props::get_global(v.intern("GV"), &NsSpec::One(ns))?
+            .ok_or_else(|| crate::errors::throw_error(crate::errors::ErrKind::Reference, "Error #1065: Variable GV is not defined."))?;
+        GV.with(|c| c.set(g));
     }
-}
-
-/// A value as a double, as the translated code converts an untyped one.
-#[inline(always)]
-fn to_f64(v: Val) -> RF<f64> {
-    match num(v) {
-        Some(d) => Ok(d),
-        None => crate::conv::to_number(v),
-    }
+    props::get_public(g, v.intern(name))
 }
 

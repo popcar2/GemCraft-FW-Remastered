@@ -362,11 +362,6 @@ impl Vm {
     // ---------------------------------------------------------- objects
 
     pub fn alloc(&mut self, class: *mut ClassRt, kind: ObjKind) -> *mut Obj {
-        // a monster's object goes with its parts (region.rs)
-        let region = class as usize == crate::fast::MONSTER_CLASS.load(std::sync::atomic::Ordering::Relaxed);
-        if region {
-            crate::region::enter();
-        }
         let nslots = if class.is_null() { 0 } else { unsafe { (*class).itraits.slot_count() } };
         let defaults = || -> Box<[Val]> {
             if nslots == 0 {
@@ -375,20 +370,7 @@ impl Vm {
                 unsafe { (*class).itraits.slot_defaults.clone().into_boxed_slice() }
             }
         };
-        let p = if region {
-            // the object first, then its slots right behind it in the slab:
-            // the first slots share the object's cache lines
-            let p = self.heap.alloc_obj(Obj { class, slots: Box::new([]), kind, dynp: None, mark: Default::default() });
-            self.heap.bytes_since_gc += nslots * 8;
-            unsafe { (*p).slots = defaults() };
-            p
-        } else {
-            self.heap.alloc_obj(Obj { class, slots: defaults(), kind, dynp: None, mark: Default::default() })
-        };
-        if region {
-            crate::region::leave();
-        }
-        p
+        self.heap.alloc_obj(Obj { class, slots: defaults(), kind, dynp: None, mark: Default::default() })
     }
 
     pub fn new_object(&mut self) -> *mut Obj {
@@ -426,9 +408,6 @@ impl Vm {
     /// threads of their own (Heap::sweep). Returns what the previous
     /// collection freed, if its sweep finished only now.
     pub fn collect(&mut self) -> (usize, usize) {
-        // deferred work may still write into arrays the collection could free
-        crate::fast::flush_anim();
-        crate::fast::stop_warm();
         crate::flash::display::before_collect();
         let before = self.heap.finish_sweep();
         let t0 = crate::window::hitch_clock();

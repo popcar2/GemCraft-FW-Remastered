@@ -21,10 +21,6 @@ pub fn seed(s: u64) {
 pub fn rng_state() -> [u64; 2] {
     unsafe { RNG }
 }
-pub fn set_rng_state(s: [u64; 2]) {
-    unsafe { RNG = s }
-}
-
 pub fn random() -> f64 {
     // xorshift128+
     unsafe {
@@ -34,29 +30,6 @@ pub fn random() -> f64 {
         s1 ^= s1 << 23;
         RNG[1] = s1 ^ s0 ^ (s1 >> 17) ^ (s0 >> 26);
         (RNG[1].wrapping_add(s0) >> 11) as f64 / (1u64 << 53) as f64
-    }
-}
-
-/// random() until `buf` holds `to` numbers (the same numbers, in order).
-pub fn fill_random(buf: &mut Vec<f64>, to: usize) {
-    let n = to.saturating_sub(buf.len());
-    if n == 0 {
-        return;
-    }
-    buf.reserve(n);
-    unsafe {
-        let [mut a, mut b] = RNG;
-        let p = buf.as_mut_ptr().add(buf.len());
-        for k in 0..n {
-            let mut s1 = a;
-            let s0 = b;
-            a = s0;
-            s1 ^= s1 << 23;
-            b = s1 ^ s0 ^ (s1 >> 17) ^ (s0 >> 26);
-            p.add(k).write((b.wrapping_add(s0) >> 11) as f64 / (1u64 << 53) as f64);
-        }
-        RNG = [a, b];
-        buf.set_len(to);
     }
 }
 

@@ -12,8 +12,7 @@
 /// size together in the order they were made, so a monster's parts stay
 /// close (fewer cache and TLB misses than the system allocator gives).
 /// Big blocks (pixel planes, code) stay with the system allocator, which
-/// gives them back sooner (render::work::share_heaps). The blocks of a
-/// monster being made go to region.rs.
+/// gives them back sooner (render::work::share_heaps).
 struct Alloc;
 
 const SMALL: usize = 4096;
@@ -21,12 +20,6 @@ const SMALL: usize = 4096;
 unsafe impl std::alloc::GlobalAlloc for Alloc {
     #[inline]
     unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
-        if region::wants(l) {
-            let p = region::alloc(l);
-            if !p.is_null() {
-                return p;
-            }
-        }
         if l.size() <= SMALL && l.align() <= 64 {
             mimalloc::MiMalloc.alloc(l)
         } else {
@@ -35,13 +28,6 @@ unsafe impl std::alloc::GlobalAlloc for Alloc {
     }
     #[inline]
     unsafe fn alloc_zeroed(&self, l: std::alloc::Layout) -> *mut u8 {
-        if region::wants(l) {
-            let p = region::alloc(l);
-            if !p.is_null() {
-                std::ptr::write_bytes(p, 0, l.size());
-                return p;
-            }
-        }
         if l.size() <= SMALL && l.align() <= 64 {
             mimalloc::MiMalloc.alloc_zeroed(l)
         } else {
@@ -50,10 +36,6 @@ unsafe impl std::alloc::GlobalAlloc for Alloc {
     }
     #[inline]
     unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
-        if region::owns(p) {
-            region::dealloc(p);
-            return;
-        }
         if l.size() <= SMALL && l.align() <= 64 {
             mimalloc::MiMalloc.dealloc(p, l)
         } else {
@@ -63,18 +45,6 @@ unsafe impl std::alloc::GlobalAlloc for Alloc {
     #[inline]
     unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, new: usize) -> *mut u8 {
         let small = |n: usize| n <= SMALL && l.align() <= 64;
-        // a block of the slabs that grows while a monster is made (arrays
-        // filled by push) stays in them, later it moves out (alloc and
-        // dealloc pick the place); other blocks stay where they are
-        let n = std::alloc::Layout::from_size_align_unchecked(new, l.align());
-        if region::owns(p) {
-            let q = self.alloc(n);
-            if !q.is_null() {
-                std::ptr::copy_nonoverlapping(p, q, l.size().min(new));
-                self.dealloc(p, l);
-            }
-            return q;
-        }
         match (small(l.size()), small(new)) {
             (true, true) => mimalloc::MiMalloc.realloc(p, l, new),
             (false, false) => std::alloc::System.realloc(p, l, new),
@@ -95,7 +65,6 @@ unsafe impl std::alloc::GlobalAlloc for Alloc {
 static ALLOC: Alloc = Alloc;
 
 mod abcrt;
-mod region;
 mod sampler;
 mod audio;
 mod clock;
@@ -357,8 +326,6 @@ pub fn frame() -> bool {
     flash::input::process();
     flash::display::run_frame();
     flash::video::update();
-    fast::frame_end();
-    fast::flush_anim();
     remaster::tick();
     flash::bitmapdata::flush_hi();
     flash::media::tick();
@@ -496,9 +463,6 @@ fn run_headless(frames: u32, script: &[(u32, Step)], k: f64) -> i32 {
         eprintln!("[bench] {n} game frames: mean {mean:.2} ms, p50 {:.2}, p95 {:.2}, max {:.2}", p(0.5), p(0.95), p(1.0));
     }
     let (o, s) = vm().collect_now();
-    if log::env_flag!("GCFW_ALLOC_STATS") {
-        eprintln!("[region] {}", region::stats());
-    }
     eprintln!(
         "ran {frames} frames; {} live objects after collecting {o} objects and {s} strings",
         vm().heap.objects.len()
@@ -703,7 +667,6 @@ fn disasm(abc_bytes: &[u8], pattern: &str) -> Result<(), String> {
 }
 
 fn main() {
-    region::init();
     console::init();
     render::work::share_heaps();
     gpu::prefer_discrete();
