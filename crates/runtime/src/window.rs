@@ -1124,7 +1124,7 @@ pub fn run(o: WindowOptions, boot: Box<dyn FnOnce() -> Result<(), String> + Send
     // the game's code may recurse deeply
     std::thread::Builder::new().name("game".into()).stack_size(64 << 20).spawn(move || game.run(boot)).expect("could not start the game thread");
     let conf = conf::Conf {
-        window_title: "GemCraft: Frostborn Wrath".to_string(),
+        window_title: "Gemcraft Frostborn Wrath Remastered".to_string(),
         window_width: o.width,
         window_height: o.height,
         high_dpi: true,

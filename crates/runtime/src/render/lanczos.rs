@@ -1,7 +1,7 @@
 //! Lanczos-3 enlarging of bitmaps the game draws unsmoothed ("Apply
 //! Lanczos filter" in the Remaster Options).
 //!
-//! At the original 1088x612 such bitmaps were copied pixel for pixel, so
+//! At the original 1920x1080 such bitmaps were copied pixel for pixel, so
 //! "unsmoothed" made no difference; at a larger output each logical pixel
 //! became a visible square. With the option on, high-resolution copies are
 //! made from logical pixels with this filter, and unsmoothed bitmaps drawn

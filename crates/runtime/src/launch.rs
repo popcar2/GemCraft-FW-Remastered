@@ -34,7 +34,7 @@ pub struct Options {
     pub dump_tree: bool,
     /// save the stage as a PNG when the run ends
     pub screenshot: Option<PathBuf>,
-    /// output scale for the screenshot (1 = the game's own 1088x612)
+    /// output scale for the screenshot (1 = the game's own 1920x1080)
     pub scale: f64,
     /// native resolution rendering, or Flash's own pixels enlarged
     pub scale_mode: crate::render::ScaleMode,
@@ -132,7 +132,7 @@ pub fn parse_args() -> Result<Options, String> {
                      --scale K         screenshot scale (default 1)\n  \
                      --scale-mode M    native: draw vectors, text and the game's own bitmaps\n                    \
                      at the output resolution (default); exact: draw Flash's\n                    \
-                     pixels at 1088x612 and enlarge them\n  \
+                     pixels at 1920x1080 and enlarge them\n  \
                      --input S         headless input script: \"FRAME:ACTION; ...\" with actions\n                    \
                      move|down|up|click|rclick X Y, wheel X Y D, key CODE [CHAR],\n                    \
                      shot FILE (a screenshot at --scale)\n  \

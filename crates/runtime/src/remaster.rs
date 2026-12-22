@@ -20,21 +20,21 @@ type RF<T> = Result<T, crate::object::Thrown>;
 const GAME: &str = "com.giab.games.gcfw";
 const PIECES: &str = "com.giab.games.gcfw.mcDyn";
 
-/// The game's layout: the screen shows 435 pixels of the list below its
-/// first line; a section starts 80 below the last line, lines are 40 apart.
-const VIEW: f64 = 435.0;
-const SECTION_GAP: f64 = 80.0;
-const LINE: f64 = 40.0;
+/// The game's layout: the screen shows 735 pixels of the list below its
+/// first line; a section starts 120 below the last line, lines are 60 apart.
+const VIEW: f64 = 735.0;
+const SECTION_GAP: f64 = 120.0;
+const LINE: f64 = 60.0;
 /// columns, as in the game's other sections
-const TITLE_X: f64 = 127.0;
-const LEFT_X: f64 = 89.0;
-const RIGHT_X: f64 = 559.0;
+const TITLE_X: f64 = 536.0;
+const LEFT_X: f64 = 250.0;
+const RIGHT_X: f64 = 1067.0;
 /// an option panel's size, and its check box
-const PANEL_W: f64 = 401.0;
-const PANEL_H: f64 = 31.0;
-const BOX_X: f64 = 374.0;
+const PANEL_W: f64 = 602.0;
+const PANEL_H: f64 = 47.0;
+const BOX_X: f64 = 560.0;
 /// distance between the choices of the list (their borders overlap)
-const CHOICE_H: f64 = 30.0;
+const CHOICE_H: f64 = 45.0;
 const GOLD: i32 = 0xF3E8AD;
 
 #[derive(Default)]
@@ -176,12 +176,12 @@ fn build() -> RF<Option<Parts>> {
     let arrow = make("flash.display", "Shape", &[])?;
     let g = get(arrow, "graphics")?;
     call(g, "beginFill", &[Val::int(GOLD), Val::num(1.0)])?;
-    call(g, "moveTo", &[Val::num(5.0), Val::num(8.0)])?;
-    call(g, "lineTo", &[Val::num(16.0), Val::num(8.0)])?;
-    call(g, "lineTo", &[Val::num(10.5), Val::num(14.5)])?;
+    call(g, "moveTo", &[Val::num(7.5), Val::num(12.0)])?;
+    call(g, "lineTo", &[Val::num(24.0), Val::num(12.0)])?;
+    call(g, "lineTo", &[Val::num(15.75), Val::num(21.75)])?;
     call(g, "endFill", &[])?;
     set(arrow, "x", Val::num(BOX_X))?;
-    set(arrow, "y", Val::num(5.0))?;
+    set(arrow, "y", Val::num(7.0))?;
     call(fps, "addChild", &[arrow])?;
 
     for item in [title, vsync, fps, lanczos, trees] {
@@ -230,7 +230,7 @@ fn show(p: &Parts) -> RF<()> {
     set(p.value, "text", text(&settings::fps_label(settings::max_fps())))?;
     // text fields keep 2 pixels around their text
     let w = num(p.value, "textWidth")?;
-    set(p.value, "x", Val::num(BOX_X - 12.0 - w))?;
+    set(p.value, "x", Val::num(BOX_X - 18.0 - w))?;
     for (row, &f) in p.rows.iter().zip(&settings::FPS_CHOICES) {
         let b = get(*row, "btn")?;
         call(b, "gotoAndStop", &frame(true))?;
@@ -400,7 +400,7 @@ fn highlight(panel: Val, on: bool) -> RF<()> {
 /// before its next frame, as it does with its own).
 fn show_info(p: &Parts, s: &str) -> RF<()> {
     let info = get(class(GAME, "GV")?, "mcInfoPanel")?;
-    call(info, "reset", &[Val::int(360), Val::num(0xFF00_0000u32 as f64)])?;
+    call(info, "reset", &[Val::int(480), Val::num(0xFF00_0000u32 as f64)])?;
     call(info, "addTextfield", &[Val::int(GOLD), text(s), Val::bool(false), Val::int(12), Val::NULL, Val::int(-1)])?;
     call(p.mc, "addChild", &[info])?;
     call(info, "doEnterFrame", &[])?;
