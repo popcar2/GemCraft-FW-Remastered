@@ -53,9 +53,9 @@ pub struct BmpData {
     lazy: bool,
     /// in LAZY (see there)
     in_lazy: bool,
-    /// LAZY_GEN when an operation logged on an out-of-date copy read this
-    /// bitmap: before it changes, those copies are brought up to date
-    feeds_gen: u64,
+    /// an operation logged on an out-of-date copy read this bitmap: before
+    /// it changes, the copies that did are brought up to date
+    feeds: bool,
     /// parts holding an object drawn turned (see Turn)
     pub turns: Turns,
     /// the version the GPU renderer last sent (0: send all of it), and the
@@ -178,7 +178,6 @@ impl BmpData {
 thread_local! {
     /// bitmaps whose copies may be out of date (lazy)
     static LAZY: std::cell::RefCell<Vec<*mut BmpData>> = const { std::cell::RefCell::new(Vec::new()) };
-    static LAZY_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
 }
 
 impl Drop for BmpData {
@@ -225,16 +224,30 @@ pub fn log_numbers(f: &mut dyn FnMut(u64)) {
     });
 }
 
-/// Bring every out-of-date copy up to date (a bitmap their logs read is
-/// about to change).
+/// Bring the out-of-date copies whose logs read `src` up to date (it is
+/// about to change). The others stay recorded: replaying a log draws every
+/// sprite in it, tens of milliseconds for the monsters of a large battle.
 #[inline(never)]
-fn materialize_all() {
-    LAZY_GEN.with(|g| g.set(g.get() + 1));
-    let v = LAZY.with(|l| std::mem::take(&mut *l.borrow_mut()));
-    for p in v {
-        let b = unsafe { &mut *p };
-        b.in_lazy = false;
-        b.materialize();
+fn materialize_readers(src: *const BmpData) {
+    let is = |v: Val| bmp_ptr_lazy(v).is_some_and(|p| std::ptr::eq(p, src));
+    let reads = |op: &LogOp| match *op {
+        LogOp::Copy { src, alpha, .. } => is(src) || alpha.is_some_and(|(a, _, _)| is(a)),
+        LogOp::Fill { .. } => false,
+    };
+    let mut readers = Vec::new();
+    LAZY.with(|l| {
+        l.borrow_mut().retain(|&p| {
+            let b = unsafe { &mut *p };
+            let up = b.lazy && b.log.as_deref().is_some_and(|l| l.ops.iter().any(reads));
+            if up {
+                readers.push(p);
+            }
+            b.in_lazy = b.lazy && !up;
+            b.in_lazy
+        })
+    });
+    for p in readers {
+        unsafe { (*p).materialize() };
     }
 }
 
@@ -887,7 +900,7 @@ impl BmpData {
         } else {
             vec![c; n].into()
         };
-        BmpData { w, h, transparent, px, pending: None, disposed: false, locked: false, version, born: version, hi: None, content: None, content_ver: 0, clear_lo: None, log: None, lazy: false, in_lazy: false, feeds_gen: 0, turns: Turns::default(), sent_ver: 0, changes: Vec::new() }
+        BmpData { w, h, transparent, px, pending: None, disposed: false, locked: false, version, born: version, hi: None, content: None, content_ver: 0, clear_lo: None, log: None, lazy: false, in_lazy: false, feeds: false, turns: Turns::default(), sent_ver: 0, changes: Vec::new() }
     }
 
     /// Before an operation that would go in the log: when the log is at
@@ -1041,11 +1054,11 @@ impl BmpData {
     /// Before this bitmap changes: copies whose logs read it are made first.
     #[inline]
     fn will_change(&mut self) {
-        if self.feeds_gen != 0 && self.feeds_gen == LAZY_GEN.with(|g| g.get()) {
+        if std::mem::take(&mut self.feeds) {
             if crate::log::env_flag!("GCFW_TRACE_HI") {
                 eprintln!("[hi] a {}x{} source of recorded copies is about to change (in {})", self.w, self.h, crate::errors::cur_native());
             }
-            materialize_all();
+            materialize_readers(self);
         }
     }
 
@@ -1832,7 +1845,7 @@ impl Batch {
             && !dst.disposed
             && dst.turns.is_empty()
             && dst.log.as_deref().is_some_and(|l| l.ops.len() + n < LOG_MAX && FRAME.with(|f| f.get()) <= l.born + LOG_FRAMES)
-            && !(dst.feeds_gen != 0 && dst.feeds_gen == LAZY_GEN.with(|g| g.get()))
+            && !dst.feeds
     }
 
     /// The log entry of `d` into `dst` (the BitmapData of `t`), on any
@@ -1871,7 +1884,6 @@ impl Batch {
         if n == 0 {
             return;
         }
-        let g = LAZY_GEN.with(|g| g.get());
         if HIQ_ANY.with(|a| a.get()) || dst.sent_ver != 0 {
             // one by one: the copies' queue may run, changes are kept
             let mut flushed = false;
@@ -1884,9 +1896,9 @@ impl Batch {
                 }
                 if let Some(op) = p.op {
                     unsafe {
-                        (*p.src).feeds_gen = g;
+                        (*p.src).feeds = true;
                         if !p.ab.is_null() {
-                            (*p.ab).feeds_gen = g;
+                            (*p.ab).feeds = true;
                         }
                     }
                     dst.log_op(op);
@@ -1899,7 +1911,7 @@ impl Batch {
             // the mark, the entries go in at their places
             for p in parts {
                 for &f in &p.feeds {
-                    unsafe { (*f).feeds_gen = g };
+                    unsafe { (*f).feeds = true };
                 }
             }
             let l = dst.log.as_deref_mut().expect("Batch::ok");
@@ -2081,10 +2093,9 @@ fn copy_px(dst: &'static mut BmpData, self_copy: bool, src_v: Val, (sx, sy, sw, 
             let ab = alpha.and_then(|(a, _, _)| bmp_ptr_lazy(a));
             let vers = (src.version, ab.map_or(0, |a| unsafe { (*a).version }));
             if dst.lazy {
-                let g = LAZY_GEN.with(|g| g.get());
-                src.feeds_gen = g;
+                src.feeds = true;
                 if let Some(a) = ab {
-                    unsafe { (*a).feeds_gen = g };
+                    unsafe { (*a).feeds = true };
                 }
             }
             dst.log_op(LogOp::Copy { src: src_v, sx: sx + x0, sy: sy + y0, w: x1 - x0, h: y1 - y0, dx: dx + x0, dy: dy + y0, blend, alpha, vers });

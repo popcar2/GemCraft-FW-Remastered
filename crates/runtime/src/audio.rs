@@ -62,6 +62,11 @@ fn frames_end(data: &[u8]) -> usize {
     if at == 0 { data.len() } else { at }
 }
 
+/// Samples an MP3 frame (layer III) of this header holds, per channel.
+fn frame_samples(h: &[u8]) -> usize {
+    if h[1] & 0x18 == 0x18 { 1152 } else { 576 }
+}
+
 /// Decodes MP3 frames one at a time.
 struct Mp3 {
     data: &'static [u8],
@@ -75,6 +80,48 @@ impl Mp3 {
     fn new(data: &'static [u8]) -> Mp3 {
         let data = &data[..frames_end(data)];
         Mp3 { data, at: 0, dec: nanomp3::Decoder::new(), buf: vec![0; nanomp3::MAX_SAMPLES_PER_FRAME], rate: 44100 }
+    }
+
+    /// Go to the frame holding sample `to` of the sound. Returns the
+    /// samples to skip from there. Only headers are read on the way:
+    /// decoding everything before a point in the music takes long enough
+    /// to stop both the sound and the game.
+    fn seek(&mut self, to: usize) -> usize {
+        // what a frame's decoding takes from the ones before it: up to 511
+        // bytes of their data, and the filters' state of the last two
+        const DATA: usize = 511;
+        const FILTERS: usize = 2;
+        let (mut starts, mut at, mut before) = (Vec::new(), 0, 0);
+        while let Some(n) = frame_size(&self.data[at..]).filter(|n| at + n <= self.data.len()) {
+            let len = frame_samples(&self.data[at..]);
+            if before + len > to {
+                break;
+            }
+            starts.push(at);
+            before += len;
+            at += n;
+        }
+        // (the header, checksum and side information are not such data)
+        let (mut from, mut data, mut frames) = (at, 0, 0);
+        while data < DATA || frames < FILTERS {
+            let Some(p) = starts.pop() else { break };
+            if frames >= FILTERS {
+                data += (from - p).saturating_sub(38);
+            }
+            from = p;
+            frames += 1;
+        }
+        self.dec = nanomp3::Decoder::new();
+        self.at = from;
+        while self.at < at {
+            // (the first ones may lack data of frames before them)
+            let (used, r) = self.dec.decode(&self.data[self.at..], &mut self.buf);
+            self.at += used.max(1);
+            if let Ok(info) = r {
+                self.rate = info.sample_rate;
+            }
+        }
+        to - before
     }
 
     /// The next frame's samples as stereo frames, or None at the end.
@@ -180,10 +227,9 @@ impl Source {
         match self {
             Source::Memory { at, .. } => *at = offset,
             Source::Stream { mp3, buf, at, skip, seek, len, left } => {
-                **mp3 = Mp3::new(mp3.data);
+                *skip = mp3.seek(*seek + offset);
                 buf.clear();
                 *at = 0;
-                *skip = *seek + offset;
                 *left = len.saturating_sub(offset);
             }
         }
@@ -535,11 +581,13 @@ mod tests {
     }
 }
 
-/// GCFW_AUDIO_CHECK: decode every library sound and compare its length with
-/// the sample count the SWF declares.
+/// GCFW_AUDIO_CHECK: decode every library sound, compare its length with
+/// the sample count the SWF declares, and streams started inside it with
+/// the whole.
 pub fn check() {
     let t0 = std::time::Instant::now();
     let (mut n, mut bad, mut secs) = (0, 0, 0.0);
+    let (mut seeks, mut slowest) = (0, 0.0f64);
     let mut ids: Vec<u16> = lib().chars.iter().filter_map(|(id, c)| matches!(c, Char::Sound(_)).then_some(*id)).collect();
     ids.sort();
     for id in ids {
@@ -553,6 +601,20 @@ pub fn check() {
                     bad += 1;
                     eprintln!("sound {id}: {} frames decoded, {want} declared", p.frames.len());
                 }
+                // a stream started anywhere goes on as the whole does there
+                let (data, seek, len) = mp3_of(id).unwrap();
+                for k in 0..8 {
+                    let from = p.frames.len() * k / 8 + k * 7;
+                    let mut src = Source::Stream { mp3: Box::new(Mp3::new(data)), buf: Vec::new(), at: 0, skip: seek, seek, len, left: len };
+                    let t0 = std::time::Instant::now();
+                    src.rewind(from);
+                    seeks += 1;
+                    slowest = t0.elapsed().as_secs_f64().max(slowest);
+                    if let Some(i) = p.frames.iter().skip(from).take(9000).position(|f| src.next() != Some(*f)) {
+                        bad += 1;
+                        eprintln!("sound {id}: started at {from}, different {i} frames on");
+                    }
+                }
             }
             None => {
                 bad += 1;
@@ -560,5 +622,5 @@ pub fn check() {
             }
         }
     }
-    eprintln!("{n} sounds, {secs:.0} s of audio decoded in {:.2} s; {bad} problems", t0.elapsed().as_secs_f64());
+    eprintln!("{n} sounds, {secs:.0} s of audio decoded in {:.2} s; {seeks} seeks, slowest {:.2} ms; {bad} problems", t0.elapsed().as_secs_f64(), slowest * 1e3);
 }
