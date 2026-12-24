@@ -29,6 +29,7 @@ const RENDER_HEALTH_BARS: usize = 1;
 const FIND_TARGET: usize = 2;
 const ADJUST_ARMS: usize = 3;
 const ENUMBER_G: usize = 4;
+const BASE64_DECODE: usize = 5;
 
 const ENTRIES: &[Entry] = &[
     Entry { name: "com.giab.games.gcfw.ingame:IngameRenderer/renderMonsters", fast: render_port::render_monsters },
@@ -36,6 +37,7 @@ const ENTRIES: &[Entry] = &[
     Entry { name: "com.giab.games.gcfw.entity:Tower/tryToFindCreatureTarget", fast: units_port::find_target },
     Entry { name: "com.giab.games.gcfw.entity:Monster/adjustArmFrames", fast: units_port::adjust_arm_frames },
     Entry { name: "com.giab.common.data:ENumber/g", fast: units_port::enumber_g },
+    Entry { name: "com.giab.common.utils:StringToolbox/base64DecodeByteArray", fast: base64_decode },
 ];
 
 const N: usize = ENTRIES.len();
@@ -80,6 +82,48 @@ pub fn overrides(abc: &AbcFile, code: &[Option<CompiledFn>]) -> Vec<Option<Compi
         let Some(f) = code[mi] else { continue };
         let _ = ORIG[k].set(f);
         out[mi] = Some(e.fast);
+    }
+    out
+}
+
+// ------------------------------------------------------------------ text
+
+/// StringToolbox.base64DecodeByteArray(text).
+unsafe extern "C" fn base64_decode(env: u64, this: u64, argc: u64, argv: *const u64) -> u64 {
+    let text = if argc == 1 { Val(*argv).as_str() } else { None };
+    // (shorter than one group: the values it lacks are undefined)
+    let Some(text) = text.filter(|t| t.chars.len() >= 4) else {
+        why("base64");
+        return orig(BASE64_DECODE)(env, this, argc, argv);
+    };
+    let data = base64_bytes(&text.chars);
+    let bytes = crate::builtins::bytearray::ByteArrayData { data, ..Default::default() };
+    Val::obj(crate::vm::vm().alloc(crate::builtins::class_named("flash.utils::ByteArray"), ObjKind::ByteArray(bytes))).0
+}
+
+/// The bytes of `text` (4 characters or more) as the game decodes them:
+/// other characters count as -1, and a last group cut short takes what it
+/// lacks from the group before.
+fn base64_bytes(text: &[u16]) -> Vec<u8> {
+    const CHARS: &[u8; 65] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=";
+    const VALUE: [i8; 128] = {
+        let mut t = [-1; 128];
+        let mut i = 0;
+        while i < CHARS.len() {
+            t[CHARS[i] as usize] = i as i8;
+            i += 1;
+        }
+        t
+    };
+    let mut out = Vec::with_capacity(text.len() / 4 * 3 + 3);
+    let mut v = [0i32; 4];
+    for group in text.chunks(4) {
+        for (v, &c) in v.iter_mut().zip(group) {
+            *v = VALUE.get(c as usize).map_or(-1, |&x| x as i32);
+        }
+        let bytes = [(v[0] << 2) + ((v[1] & 48) >> 4), ((v[1] & 15) << 4) + ((v[2] & 60) >> 2), ((v[2] & 3) << 6) + v[3]];
+        // ("=" ends the group)
+        out.extend(bytes.iter().zip(&v[1..]).take_while(|(_, &v)| v != 64).map(|(&b, _)| b as u8));
     }
     out
 }
@@ -462,3 +506,17 @@ fn gv(name: &str) -> RF<Val> {
     props::get_public(g, v.intern(name))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::base64_bytes;
+
+    #[test]
+    fn base64_as_the_game_reads_it() {
+        let of = |s: &str| base64_bytes(&s.encode_utf16().collect::<Vec<_>>());
+        assert_eq!(of("TWFuTWE="), b"ManMa");
+        assert_eq!(of("TWFuTQ=="), b"ManM");
+        assert_eq!(of("+/+/"), [0xFB, 0xFF, 0xBF]);
+        // cut short: the rest comes from the group before
+        assert_eq!(of("TWFuTQ"), of("TWFuTQFu"));
+    }
+}

@@ -14,7 +14,7 @@
 - **Better performance** - The picture is drawn by the graphics card and the heaviest parts of the game run on several cores. A field with 5,000 monsters keeps running at full speed.
 - **Sharper graphics** - Everything runs at your native resolution with sharper text and vector art. Bitmaps are smoothed with the Lanczos filter.
 - **Native Linux version**
-- **Remaster Options** - A new section in the game's Options menu: vertical sync, max FPS, the Lanczos filter and sharper trees.
+- **Remaster Options** - A new section in the game's Options menu: vertical sync, max FPS, the Lanczos filter, sharper trees, skipping the wait for loading hints, and exclusive or borderless fullscreen.
 
 The game itself is unchanged: same rules, same numbers, same saves.
 

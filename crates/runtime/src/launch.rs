@@ -5,6 +5,7 @@
 //! native code and caches the result in `gcfw-cache/`; later launches reuse
 //! the cache as long as the SWF and this executable are unchanged.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -165,16 +166,35 @@ fn find_swf(given: Option<PathBuf>) -> Result<PathBuf, String> {
     })
 }
 
-/// The SWF's single ABC block and its document class name.
-/// Decompress and parse the game file. It is kept for the whole run: assets
-/// are read straight from it.
-pub fn load_swf(swf_bytes: &[u8]) -> Result<&'static swf::Swf<'static>, String> {
-    let buf: &'static swf::SwfBuf =
-        Box::leak(Box::new(swf::decompress_swf(swf_bytes).map_err(|e| format!("not a readable SWF: {e}"))?));
+/// Read and parse the game file. It is kept for the whole run: assets are
+/// read straight from it. The game's is not compressed: it is read to where
+/// it stays.
+pub fn load_swf(path: &Path) -> Result<&'static swf::Swf<'static>, String> {
+    let io = |e: std::io::Error| format!("{}: {e}", path.display());
+    let bad = |e| format!("not a readable SWF: {e}");
+    let mut file = std::fs::File::open(path).map_err(io)?;
+    let len = file.metadata().map_err(io)?.len() as usize;
+    let mut start = vec![];
+    file.by_ref().take(HEADER_MOST).read_to_end(&mut start).map_err(io)?;
+    let buf = if start.starts_with(b"FWS") {
+        // (the header is taken off: what follows it is kept)
+        let mut buf = swf::decompress_swf(&start[..]).map_err(bad)?;
+        buf.data.reserve_exact(len.saturating_sub(start.len()) + 1);
+        file.read_to_end(&mut buf.data).map_err(io)?;
+        buf
+    } else {
+        file.read_to_end(&mut start).map_err(io)?;
+        swf::decompress_swf(&start[..]).map_err(bad)?
+    };
+    let buf: &'static swf::SwfBuf = Box::leak(Box::new(buf));
     let parsed = swf::parse_swf(buf).map_err(|e| format!("SWF parse error: {e}"))?;
     Ok(Box::leak(Box::new(parsed)))
 }
 
+/// More bytes than an SWF's header has.
+const HEADER_MOST: u64 = 4 << 10;
+
+/// The SWF's single ABC block and its document class name.
 pub fn extract_abc(parsed: &swf::Swf) -> Result<(Vec<u8>, String), String> {
     let mut blocks = vec![];
     let mut doc = None;
@@ -224,25 +244,63 @@ fn cache_dirs() -> Vec<PathBuf> {
     v
 }
 
-/// The cache key covers the game data and the exact translator that produced the code.
-fn cache_name(swf_sha: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(swf_sha);
-    h.update(abi::MODULE_VERSION.to_le_bytes());
-    h.update(env!("CARGO_PKG_VERSION").as_bytes());
-    if let Ok(exe) = std::env::current_exe().and_then(std::fs::read) {
-        h.update(Sha256::digest(&exe));
-    }
-    format!("module-{}.bin", &hex(&h.finalize())[..24])
+/// Modules are named by platform: the Linux and the Windows build share
+/// the folder, and each keeps its own.
+const MODULE_PREFIX: &str = if cfg!(windows) { "module-windows-" } else { "module-linux-" };
+
+/// Whether `f` is a module of another version of the game or of this
+/// program, for this platform or from when names did not tell.
+fn old_module(f: &str, name: &str) -> bool {
+    let Some(rest) = f.strip_prefix("module-") else { return false };
+    let untagged = rest.strip_suffix(".bin").is_some_and(|h| h.bytes().all(|b| b.is_ascii_hexdigit()));
+    f.ends_with(".bin") && f != name && (untagged || f.starts_with(MODULE_PREFIX))
 }
 
-fn load_cached(name: &str, abc_hash: u64) -> Option<abi::Module> {
+/// The cache key covers the game's code and the exact translator that
+/// translated it (the rest of the game file is not part of the result).
+fn cache_name(abc_sha: &[u8], exe_sha: Option<[u8; 32]>) -> String {
+    let mut h = Sha256::new();
+    h.update(abc_sha);
+    h.update(abi::MODULE_VERSION.to_le_bytes());
+    h.update(env!("CARGO_PKG_VERSION").as_bytes());
+    if let Some(exe) = exe_sha {
+        h.update(exe);
+    }
+    format!("{MODULE_PREFIX}{}.bin", &hex(&h.finalize())[..24])
+}
+
+fn exe_sha() -> Option<[u8; 32]> {
+    Some(digest(&std::env::current_exe().and_then(std::fs::read).ok()?))
+}
+
+fn threads() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get()).min(16)
+}
+
+/// Names a file by its contents: the SHA-256 of the length and of the
+/// SHA-256 of each MiB, which several threads can work out.
+fn digest(data: &[u8]) -> [u8; 32] {
+    let parts: Vec<&[u8]> = data.chunks(1 << 20).collect();
+    let mut sums = vec![[0u8; 32]; parts.len()];
+    let each = parts.len().div_ceil(threads()).max(1);
+    std::thread::scope(|s| {
+        for (sums, parts) in sums.chunks_mut(each).zip(parts.chunks(each)) {
+            s.spawn(move || sums.iter_mut().zip(parts).for_each(|(s, p)| *s = Sha256::digest(p).into()));
+        }
+    });
+    let mut h = Sha256::new();
+    h.update((data.len() as u64).to_le_bytes());
+    sums.iter().for_each(|s| h.update(s));
+    h.finalize().into()
+}
+
+fn load_cached(name: &str) -> Option<abi::Module> {
     for d in cache_dirs() {
         let p = d.join(name);
         if let Ok(bytes) = std::fs::read(&p) {
             match abi::Module::deserialize(&bytes) {
-                Ok(m) if m.abc_hash == abc_hash => return Some(m),
-                _ => {
+                Ok(m) => return Some(m),
+                Err(_) => {
                     let _ = std::fs::remove_file(&p);
                 }
             }
@@ -260,16 +318,18 @@ fn store_cached(name: &str, bytes: &[u8]) {
         if let Ok(rd) = std::fs::read_dir(&d) {
             for e in rd.flatten() {
                 let f = e.file_name().to_string_lossy().into_owned();
-                if f.starts_with("module-") && f != name {
+                // (and what a write cut short long ago left)
+                let left = f.starts_with("module-")
+                    && f.ends_with(".gcfw-tmp")
+                    && e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|d| d.as_secs() > 3600));
+                if left || old_module(&f, name) {
                     let _ = std::fs::remove_file(e.path());
                 }
             }
         }
-        let tmp = d.join(format!("{name}.tmp"));
-        if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, d.join(name)).is_ok() {
+        if crate::files::write_whole(&d.join(name), bytes).is_ok() {
             return;
         }
-        let _ = std::fs::remove_file(&tmp);
     }
     eprintln!("note: could not write the code cache; the game will be translated again next launch");
 }
@@ -300,29 +360,26 @@ fn compile(abc: &[u8], threads: usize) -> Result<abi::Module, String> {
 
 pub fn prepare(o: &Options) -> Result<Game, String> {
     let swf_path = find_swf(o.swf.clone())?;
-    let swf_bytes = std::fs::read(&swf_path).map_err(|e| format!("{}: {e}", swf_path.display()))?;
-    let (swf_sha, swf) = std::thread::scope(|t| {
-        let sha = t.spawn(|| Sha256::digest(&swf_bytes));
-        let swf = load_swf(&swf_bytes);
-        (sha.join().unwrap(), swf)
+    let (exe, swf) = std::thread::scope(|t| {
+        let exe = t.spawn(exe_sha);
+        let swf = load_swf(&swf_path);
+        (exe.join().unwrap(), swf)
     });
     let swf = swf?;
-    drop(swf_bytes);
     crate::memstats::mark("swf parsed");
     let (abc, doc_class) = extract_abc(swf)?;
     let abc_hash = codegen::swf_hash(&abc);
-    let name = cache_name(&swf_sha);
-
+    let name = cache_name(&digest(&abc), exe);
     crate::memstats::mark("abc extracted");
-    let cached = if o.recompile || o.compile_only { None } else { load_cached(&name, abc_hash) };
+    let cached = if o.recompile || o.compile_only { None } else { load_cached(&name) };
     crate::memstats::mark("module read");
-    let module = match cached {
+    let module = match cached.filter(|m| m.abc_hash == abc_hash) {
         Some(m) => m,
         None => {
             let m = compile(&abc, o.threads)?;
             let bytes = m.serialize();
             if o.compile_only {
-                println!("swf    sha256 {}", hex(&swf_sha));
+                println!("swf    sha256 {}", hex(&Sha256::digest(std::fs::read(&swf_path).unwrap_or_default())));
                 println!("module sha256 {}", hex(&Sha256::digest(&bytes)));
             }
             if let Some(out) = &o.module_out {
@@ -338,4 +395,20 @@ pub fn prepare(o: &Options) -> Result<Game, String> {
     };
     crate::memstats::mark("module ready");
     Ok(Game { swf_path, swf, abc, doc_class, module })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_platform_evicts_only_its_own_modules() {
+        let name = format!("{MODULE_PREFIX}00ff.bin");
+        let other = if cfg!(windows) { "module-linux-1234.bin" } else { "module-windows-1234.bin" };
+        assert!(old_module(&format!("{MODULE_PREFIX}1234.bin"), &name));
+        assert!(old_module("module-64f38c7a944323f473231e31.bin", &name));
+        assert!(!old_module(&name, &name));
+        assert!(!old_module(other, &name));
+        assert!(!old_module("notes.bin", &name));
+    }
 }

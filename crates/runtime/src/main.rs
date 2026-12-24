@@ -74,6 +74,7 @@ mod builtins;
 mod conv;
 mod errors;
 mod fast;
+mod files;
 mod flash;
 mod gc;
 mod gpu;
