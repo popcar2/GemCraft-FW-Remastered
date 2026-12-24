@@ -30,6 +30,7 @@ const FIND_TARGET: usize = 2;
 const ADJUST_ARMS: usize = 3;
 const ENUMBER_G: usize = 4;
 const BASE64_DECODE: usize = 5;
+const ENTER_FRAME: usize = 6;
 
 const ENTRIES: &[Entry] = &[
     Entry { name: "com.giab.games.gcfw.ingame:IngameRenderer/renderMonsters", fast: render_port::render_monsters },
@@ -38,6 +39,7 @@ const ENTRIES: &[Entry] = &[
     Entry { name: "com.giab.games.gcfw.entity:Monster/adjustArmFrames", fast: units_port::adjust_arm_frames },
     Entry { name: "com.giab.common.data:ENumber/g", fast: units_port::enumber_g },
     Entry { name: "com.giab.common.utils:StringToolbox/base64DecodeByteArray", fast: base64_decode },
+    Entry { name: "com.giab.games.gcfw.entity:Monster/doEnterFrame", fast: monsters_port::enter_frame },
 ];
 
 const N: usize = ENTRIES.len();
@@ -172,6 +174,12 @@ fn cos(x: f64) -> f64 {
 fn sin(x: f64) -> f64 {
     via_val(libm::sin(x))
 }
+/// (sin(x), cos(x)): the same bits as from the two above, for less.
+#[inline(always)]
+fn sin_cos(x: f64) -> (f64, f64) {
+    let (s, c) = libm::sincos(x);
+    (via_val(s), via_val(c))
+}
 #[inline(always)]
 fn atan2(y: f64, x: f64) -> f64 {
     via_val(libm::atan2(y, x))
@@ -192,13 +200,13 @@ fn slot_of(t: &crate::object::Traits, name: &str, kind: u8) -> Option<usize> {
 }
 
 macro_rules! layout {
-    ($ty:ident { $($f:ident: $name:expr, $kind:expr;)* } statics { $($s:ident: $sname:expr, $skind:expr;)* }) => {
-        struct $ty {
+    ($v:vis $ty:ident { $($f:ident: $name:expr, $kind:expr;)* } statics { $($s:ident: $sname:expr, $skind:expr;)* }) => {
+        $v struct $ty {
             $($f: usize,)*
             $($s: usize,)*
         }
         impl $ty {
-            fn resolve(c: *mut ClassRt) -> Option<$ty> {
+            $v fn resolve(c: *mut ClassRt) -> Option<$ty> {
                 let it = unsafe { &(*c).itraits };
                 #[allow(unused_variables)]
                 let ct = unsafe { &(*c).ctraits };
@@ -258,6 +266,8 @@ fn why(what: &'static str) {
     }
 }
 
+#[path = "fast_monsters.rs"]
+mod monsters_port;
 #[path = "fast_render.rs"]
 mod render_port;
 #[path = "fast_units.rs"]
@@ -508,7 +518,26 @@ fn gv(name: &str) -> RF<Val> {
 
 #[cfg(test)]
 mod tests {
-    use super::base64_bytes;
+    use super::{base64_bytes, cos, sin, sin_cos};
+
+    #[test]
+    fn sin_cos_is_sin_and_cos() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut check = |x: f64| {
+            let (s, c) = sin_cos(x);
+            assert_eq!((s.to_bits(), c.to_bits()), (sin(x).to_bits(), cos(x).to_bits()), "{x:e}");
+        };
+        for x in [0.0, -0.0, f64::NAN, f64::INFINITY, 5e-324, 1e-8, 1.2e-8, 2e-8, -2e-8, 0.785, 0.7854, std::f64::consts::PI] {
+            check(x);
+        }
+        for _ in 0..200_000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            check((seed >> 11) as f64 / (1u64 << 53) as f64 * 14.0 - 7.0);
+            check(f64::from_bits(seed));
+        }
+    }
 
     #[test]
     fn base64_as_the_game_reads_it() {

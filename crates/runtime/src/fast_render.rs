@@ -451,22 +451,39 @@ fn giant(e: &Env, t: &Sheets, shield: &Stamp, s: &[Val], m: &Mon, p: &mut Passes
 /// The tiles counted by _canRender: the field with a tile of border.
 const FIELDS: usize = (38 + 4) * (60 + 4);
 
+/// Where can_render counts a monster: a tile, or one of these.
+const OFF_FIELD: u32 = u32::MAX;
+const UNKNOWN: u32 = u32::MAX - 1;
+
 /// _canRender of each monster of `list`: all off the field, on it as many
 /// in each tile as Prefs allow (counted in `per`).
 fn can_render(list: &[Val], limit: f64, per: &mut [u32]) -> Option<Vec<bool>> {
-    let mut out = Vec::with_capacity(list.len());
-    for v in list {
+    let tile = |v: &Val| -> Option<u32> {
         let o = v.as_obj()?;
         let m = MON.get(o.class, MONSTER_NAME, Mon::resolve)?;
         let s = &o.slots;
         let (x, y) = (dbl(s[m.x])?, dbl(s[m.y])?);
-        out.push(if x > 0.0 && y > 0.0 && y < (28 * 38 + 28) as f64 && x < (28 * 60 + 28) as f64 {
-            let n = per.get_mut(idx(s[m.sector])?)?;
+        if x > 0.0 && y > 0.0 && y < (28 * 38 + 28) as f64 && x < (28 * 60 + 28) as f64 {
+            idx(s[m.sector])?.try_into().ok()
+        } else {
+            Some(OFF_FIELD)
+        }
+    };
+    let mut tiles = vec![UNKNOWN; list.len()];
+    pool::par_chunks(&mut tiles, 4 * PIECE, &|at, part| {
+        for (t, v) in part.iter_mut().zip(&list[at..]) {
+            *t = tile(v).unwrap_or(UNKNOWN);
+        }
+    });
+    let mut out = Vec::with_capacity(list.len());
+    for t in tiles {
+        out.push(if t == OFF_FIELD {
+            true
+        } else {
+            let n = per.get_mut(t as usize)?;
             let before = *n;
             *n += 1;
             (before as f64) < limit
-        } else {
-            true
         });
     }
     Some(out)
@@ -474,6 +491,7 @@ fn can_render(list: &[Val], limit: f64, per: &mut [u32]) -> Option<Vec<bool>> {
 
 /// IngameRenderer.renderMonsters()
 pub(super) unsafe extern "C" fn render_monsters(env: u64, this: u64, argc: u64, argv: *const u64) -> u64 {
+    monsters_port::frame_done();
     match monsters(Val(this)) {
         Some(r) => ret(r),
         None => {
@@ -594,13 +612,15 @@ fn monsters(this: Val) -> Option<RF<Val>> {
             }
         }
         for (l, c) in [&giants, &reavers, &swarmlings] {
-            for (v, &c) in l.iter().zip(c) {
-                if let Some(o) = v.as_obj() {
-                    if let Some(m) = MON.get(o.class, MONSTER_NAME, Mon::resolve) {
-                        o.slots[m.can_render] = Val::bool(c);
+            pool::par_for(l.len(), 4 * PIECE, &|range| {
+                for (v, &c) in l[range.clone()].iter().zip(&c[range]) {
+                    if let Some(o) = v.as_obj() {
+                        if let Some(m) = MON.get(o.class, MONSTER_NAME, Mon::resolve) {
+                            o.slots[m.can_render] = Val::bool(c);
+                        }
                     }
                 }
-            }
+            });
         }
         for (k, x, y) in eggs {
             let m = crate::flash::geom::new_matrix(&crate::flash::geom::Mat { a: k, b: 0.0, c: 0.0, d: k, tx: x, ty: y });
@@ -679,19 +699,30 @@ fn health_bars(this: Val) -> Option<RF<Val>> {
     }
     let dst = bitmap(get(get(this, "cnt")?, "bmpdVfxAndWeatherAndHealthBars")?)?;
     let icon = rect(get(class_named("IngameRenderer2")?, "rectHbIcon")?)?;
-    let mut out = Vec::new();
     let small = Bars { sheet: bitmap(get(bank, "bmpdHealthBarSheet")?)?, width: 27.0, dx: 13.0, dy: 30.0, icon };
-    for v in items(get(core, "monstersOnScene")?)? {
+    let list = items(get(core, "monstersOnScene")?)?;
+    let bar = |out: &mut Vec<Draw>, v: Val| -> Option<()> {
         let o = v.as_obj()?;
         let m = MON.get(o.class, MONSTER_NAME, Mon::resolve)?;
         let s = &o.slots;
         if !boolean(s[m.can_render])? {
-            continue;
+            return Some(());
         }
         let left = crate::conv::f64_to_i32(dbl(s[m.bar_time])?);
         if left > 0 {
-            small.put(&mut out, dbl(s[m.x])?, dbl(s[m.y])?, left, enumber_value(s[m.hp])?, enumber_value(s[m.hp_max])?, items(s[m.icons])?, items(s[m.icon_xs])?)?;
+            small.put(out, dbl(s[m.x])?, dbl(s[m.y])?, left, enumber_value(s[m.hp])?, enumber_value(s[m.hp_max])?, items(s[m.icons])?, items(s[m.icon_xs])?)?;
         }
+        Some(())
+    };
+    let mut parts: Vec<Option<Vec<Draw>>> = vec![None; list.len().div_ceil(4 * PIECE)];
+    pool::par_chunks(&mut parts, 1, &|k, part| {
+        let mut out = Vec::new();
+        let ok = list[k * 4 * PIECE..].iter().take(4 * PIECE).all(|&v| bar(&mut out, v).is_some());
+        part[0] = ok.then_some(out);
+    });
+    let mut out = Vec::new();
+    for p in parts {
+        out.append(&mut p?);
     }
     let middle = Bars { sheet: bitmap(get(bank, "bmpdHealthBarSheetApparition")?)?, width: 52.0, dx: 25.0, dy: 50.0, icon };
     for list in ["apparitions", "wraiths", "guardians", "specters"] {

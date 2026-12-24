@@ -24,6 +24,10 @@ pub fn seed(s: u64) {
 pub fn rng_state() -> [u64; 2] {
     [RNG[0].load(Relaxed), RNG[1].load(Relaxed)]
 }
+pub fn set_rng_state(s: [u64; 2]) {
+    RNG[0].store(s[0], Relaxed);
+    RNG[1].store(s[1], Relaxed);
+}
 pub fn random() -> f64 {
     // xorshift128+
     let [mut s1, s0] = rng_state();

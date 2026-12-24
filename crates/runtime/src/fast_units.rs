@@ -2,7 +2,7 @@
 
 use super::*;
 
-const MONSTER_NAME: &str = "com.giab.games.gcfw.entity::Monster";
+pub(super) const MONSTER_NAME: &str = "com.giab.games.gcfw.entity::Monster";
 
 /// ENumber.g()
 pub(super) unsafe extern "C" fn enumber_g(env: u64, this: u64, argc: u64, argv: *const u64) -> u64 {
@@ -12,10 +12,35 @@ pub(super) unsafe extern "C" fn enumber_g(env: u64, this: u64, argc: u64, argv: 
     }
 }
 
+/// ENumber.s(x): how `x` is kept (`a`, `b`).
+fn enumber_kept(o: &Obj, l: &ENumber, x: f64) -> Option<(f64, bool)> {
+    let b = !boolean(o.slots[l.b])?;
+    (!x.is_nan()).then_some((if b { x - 795841.0 } else { x - 223294.0 }, b))
+}
+
+/// What v.g() would give after v.s(x).
+pub(super) fn enumber_after(v: Val, x: f64) -> Option<f64> {
+    let o = v.as_obj()?;
+    let l = ENUMBER.get(o.class, "com.giab.common.data::ENumber", ENumber::resolve)?;
+    let (a, b) = enumber_kept(o, l, x)?;
+    Some(if b { a + 795841.0 } else { a + 223294.0 })
+}
+
+/// v.s(v.g() - d), for a value enumber_after was asked about.
+pub(super) fn enumber_minus(v: Val, d: f64) -> Option<()> {
+    let x = enumber_value(v)? - d;
+    let o = v.as_obj()?;
+    let l = ENUMBER.get(o.class, "com.giab.common.data::ENumber", ENumber::resolve)?;
+    let (a, b) = enumber_kept(o, l, x)?;
+    o.slots[l.a] = raw(a);
+    o.slots[l.b] = Val::bool(b);
+    Some(())
+}
+
 // ------------------------------------------------------------------ Monster.adjustArmFrames
 
 layout! {
-    Arms {
+    pub(super) Arms {
         x: "x", abi::K_NUMBER;
         y: "y", abi::K_NUMBER;
         angle: "motionAngle", abi::K_NUMBER;
@@ -54,22 +79,20 @@ layout! {
     }
     statics {}
 }
-static ARMS: LayoutCell<Arms> = LayoutCell::new();
+pub(super) static ARMS: LayoutCell<Arms> = LayoutCell::new();
 
 /// Monster.adjustArmFrames(): where the elbows are and which frames of the
 /// arm sheets show them.
 pub(super) unsafe extern "C" fn adjust_arm_frames(env: u64, this: u64, argc: u64, argv: *const u64) -> u64 {
-    if arms(Val(this)).is_some() {
+    let done = Val(this).as_obj().and_then(|o| arms(&mut o.slots, ARMS.get(o.class, MONSTER_NAME, Arms::resolve)?));
+    if done.is_some() {
         return abi::UNDEFINED;
     }
     why("adjustArmFrames");
     orig(ADJUST_ARMS)(env, this, argc, argv)
 }
 
-fn arms(this: Val) -> Option<()> {
-    let o = this.as_obj()?;
-    let l = ARMS.get(o.class, MONSTER_NAME, Arms::resolve)?;
-    let s = &mut o.slots;
+pub(super) fn arms(s: &mut [Val], l: &Arms) -> Option<()> {
     let giant = boolean(s[l.giant])?;
     let closing = boolean(s[l.closing])?;
     // (all the numbers read are Number slots: read before any is written)
@@ -92,10 +115,9 @@ fn arms(this: Val) -> Option<()> {
     };
     let upper = |ex: f64, ey: f64| frame(1.0, atan2(ey - y, ex - x));
     let swing = PI / 12.0;
-    let e0 = (x + b[0].0) + 2.0 * cos((PI - m1) + a);
-    let f0 = (y + b[0].1) - 2.0 * sin((PI - m1) + a);
-    let e1 = (x + b[1].0) + 2.0 * cos(m2 + a);
-    let f1 = (y + b[1].1) - 2.0 * sin(m2 + a);
+    let ((s0, c0), (s1, c1)) = (sin_cos((PI - m1) + a), sin_cos(m2 + a));
+    let (e0, f0) = ((x + b[0].0) + 2.0 * c0, (y + b[0].1) - 2.0 * s0);
+    let (e1, f1) = ((x + b[1].0) + 2.0 * c1, (y + b[1].1) - 2.0 * s1);
     s[l.ex0] = raw(e0);
     s[l.ey0] = raw(f0);
     s[l.ex1] = raw(e1);
@@ -105,10 +127,9 @@ fn arms(this: Val) -> Option<()> {
     s[l.low0] = frame(97.0, (a + swing) + swing * sin(step[0]));
     s[l.low1] = frame(97.0, (a - swing) + swing * sin(step[1]));
     if giant {
-        let e2 = (x + b[2].0) + 4.0 * cos((PI - m2) + a);
-        let f2 = (y + b[2].1) + 4.0 * sin((PI - m2) + a);
-        let e3 = (x + b[3].0) + 4.0 * cos(m1 + a);
-        let f3 = (y + b[3].1) + 4.0 * sin(m1 + a);
+        let ((s2, c2), (s3, c3)) = (sin_cos((PI - m2) + a), sin_cos(m1 + a));
+        let (e2, f2) = ((x + b[2].0) + 4.0 * c2, (y + b[2].1) + 4.0 * s2);
+        let (e3, f3) = ((x + b[3].0) + 4.0 * c3, (y + b[3].1) + 4.0 * s3);
         s[l.ex2] = raw(e2);
         s[l.ey2] = raw(f2);
         s[l.ex3] = raw(e3);
@@ -128,6 +149,13 @@ layout! {
         x: "x", abi::K_NUMBER;
         y: "y", abi::K_NUMBER;
         killing: "isKillingShotOnTheWay", abi::K_BOOLEAN;
+        distance: "distanceFromOrb", abi::K_NUMBER;
+        special: "specTargetValue", abi::K_NUMBER;
+        hp: "hpForSorting", abi::K_NUMBER;
+        giant: "isGiantForSorting", abi::K_NUMBER;
+        swarmling: "isSwarmlingForSorting", abi::K_NUMBER;
+        shield: "shield", abi::K_INT;
+        armor: "armorLevelForSorting", abi::K_NUMBER;
     }
     statics {}
 }
@@ -160,15 +188,15 @@ fn target(this: Val, trap: bool) -> Option<RF<Val>> {
     let r = enumber_value(get(get(gem, if trap { "sd5_EnhancedOrTrapOrLantern" } else { "sd4_IntensityMod" })?, "range")?)?;
     let r2 = r * r;
     let (tx, ty) = (num(get(this, "x")?)?, num(get(this, "y")?)?);
+    // (a piece of the list at a time, on the render pool: it only reads)
+    let list = items(get(core, "monstersOnScene")?)?;
+    let mut parts: Vec<Option<Vec<Val>>> = vec![None; list.len().div_ceil(PIECE)];
+    crate::render::pool::par_chunks(&mut parts, 1, &|k, part| {
+        part[0] = in_range(&list[k * PIECE..((k + 1) * PIECE).min(list.len())], tx, ty, r2);
+    });
     let mut found = Vec::new();
-    for &v in items(get(core, "monstersOnScene")?)? {
-        let o = v.as_obj()?;
-        let l = TARGET.get(o.class, MONSTER_NAME, Target::resolve)?;
-        let s = &o.slots;
-        let (dx, dy) = (dbl(s[l.x])? - tx, dbl(s[l.y])? - ty);
-        if r2 > dx * dx + dy * dy && !boolean(s[l.killing])? {
-            found.push(v);
-        }
+    for p in parts {
+        found.append(&mut p?);
     }
     let ids = class_named("TargetPriorityId")?;
     let prio = get(gem, "targetPriority")?;
@@ -192,35 +220,59 @@ fn target(this: Val, trap: bool) -> Option<RF<Val>> {
     if found.is_empty() {
         return Some(Ok(Val::UNDEF));
     }
-    let arr = class_named("Array")?;
-    let (numeric, descending) = (get(arr, "NUMERIC")?, get(arr, "DESCENDING")?);
-    if !numeric.is_int() || !descending.is_int() {
-        return None;
-    }
-    let down = Val::int(numeric.as_i32() | descending.as_i32());
+    let l = TARGET.get(found[0].as_obj()?.class, MONSTER_NAME, Target::resolve)?;
+    let pick = |a: (usize, bool), b: Option<(usize, bool)>| first_by(&found, a, b);
+    // (as the game sorts them all, but only the first is asked for)
+    let target = match case {
+        0 | 1 => pick((l.distance, false), None)?,
+        2 => pick((l.special, true), None)?,
+        3 => pick((l.hp, false), None)?,
+        4 => {
+            let at = libm::floor(crate::builtins::math::random() * found.len() as f64 - 0.01);
+            if at < 0.0 { Val::UNDEF } else { found[at as usize] }
+        }
+        5 => pick((l.giant, true), Some((l.distance, false)))?,
+        6 => pick((l.swarmling, true), Some((l.distance, false)))?,
+        7 => pick((l.shield, true), Some((l.armor, true)))?,
+        _ => Val::UNDEF,
+    };
     Some((|| {
         set_field(this, "isTargetMarkableForDeath", Val::TRUE)?;
-        let count = found.len();
-        let v = Val::obj(crate::vm::vm().new_array(found));
-        let array = |a: Vec<Val>| Val::obj(crate::vm::vm().new_array(a));
-        let s = |t: &str| Val::str(crate::vm::vm().intern(t));
-        let sort = |names: &[&str], how: Val| call_on(v, "sortOn", &[array(names.iter().map(|n| s(n)).collect()), how]);
-        let mut at = raw(0.0);
-        match case {
-            0 | 1 => sort(&["distanceFromOrb"], numeric)?,
-            2 => sort(&["specTargetValue"], down)?,
-            3 => sort(&["hpForSorting"], numeric)?,
-            4 => {
-                at = raw(libm::floor(crate::builtins::math::random() * count as f64 - 0.01));
-                Val::UNDEF
-            }
-            5 => sort(&["isGiantForSorting", "distanceFromOrb"], array(vec![down, numeric]))?,
-            6 => sort(&["isSwarmlingForSorting", "distanceFromOrb"], array(vec![down, numeric]))?,
-            7 => sort(&["shield", "armorLevelForSorting"], array(vec![down, down]))?,
-            _ => return Ok(Val::UNDEF),
-        };
-        let t = props::get_rt(v, &NsSpec::One(NS_PUBLIC), at)?;
-        set_field(this, "target", t)?;
+        if case < 8 {
+            set_field(this, "target", target)?;
+        }
         Ok(Val::UNDEF)
     })())
+}
+
+/// monsters looked at by a thread at a time
+const PIECE: usize = 2048;
+
+/// Those of `list` closer to (tx, ty) than the root of `r2`, unless a shot
+/// that will kill them is on its way.
+fn in_range(list: &[Val], tx: f64, ty: f64, r2: f64) -> Option<Vec<Val>> {
+    let mut found = Vec::new();
+    for &v in list {
+        let o = v.as_obj()?;
+        let l = TARGET.get(o.class, MONSTER_NAME, Target::resolve)?;
+        let s = &o.slots;
+        let (dx, dy) = (dbl(s[l.x])? - tx, dbl(s[l.y])? - ty);
+        if r2 > dx * dx + dy * dy && !boolean(s[l.killing])? {
+            found.push(v);
+        }
+    }
+    Some(found)
+}
+
+/// The first of `found` after sortOn by the numbers in slot `a`, then `b`
+/// (true: descending).
+fn first_by(found: &[Val], a: (usize, bool), b: Option<(usize, bool)>) -> Option<Val> {
+    let key = |s: &[Val], (k, down): (usize, bool)| Some(crate::builtins::array::sort_key(num(s[k])?, false, down));
+    let mut rows = Vec::with_capacity(found.len());
+    for (i, v) in found.iter().enumerate() {
+        let s = &v.as_obj()?.slots;
+        rows.push((key(s, a)?, if let Some(b) = b { key(s, b)? } else { 0 }, i as u32));
+    }
+    crate::builtins::array::qsort_first(&mut rows, &mut |x: &(u64, u64, u32), y: &(u64, u64, u32)| (x.0, x.1).cmp(&(y.0, y.1)));
+    found.get(rows.first()?.2 as usize).copied()
 }

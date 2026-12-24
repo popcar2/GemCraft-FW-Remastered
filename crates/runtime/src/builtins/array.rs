@@ -77,6 +77,31 @@ pub fn qsort<T, E>(slice: &mut [T], cmp: &mut impl FnMut(&T, &T) -> Result<Order
         }
         _ => {}
     }
+    let (left, right) = partition(slice, cmp)?;
+    let (fst, snd) = slice.split_at_mut(left);
+    let mut fst = &mut fst[..right];
+    let mut snd = snd;
+    if fst.len() >= snd.len() {
+        std::mem::swap(&mut fst, &mut snd);
+    }
+    qsort(fst, cmp)?;
+    qsort(snd, cmp)
+}
+
+/// Bring to the front what `qsort` would put there (without sorting the
+/// rest: its parts are sorted independently of each other).
+pub fn qsort_first<T>(mut slice: &mut [T], cmp: &mut impl FnMut(&T, &T) -> Ordering) {
+    let mut cmp = |a: &T, b: &T| Ok::<_, std::convert::Infallible>(cmp(a, b));
+    while slice.len() > 3 {
+        let Ok((_, right)) = partition(slice, &mut cmp);
+        slice = &mut slice[..right];
+    }
+    let Ok(()) = qsort(slice, &mut cmp);
+}
+
+/// One step of `qsort` (for more than 3 elements): what is left to sort is
+/// slice[..right] and slice[left..].
+fn partition<T, E>(slice: &mut [T], cmp: &mut impl FnMut(&T, &T) -> Result<Ordering, E>) -> Result<(usize, usize), E> {
     slice.swap(0, slice.len() / 2);
     let mut left = 0;
     let mut right = slice.len();
@@ -99,14 +124,7 @@ pub fn qsort<T, E>(slice: &mut [T], cmp: &mut impl FnMut(&T, &T) -> Result<Order
         slice.swap(left, right);
     }
     slice.swap(0, right);
-    let (fst, snd) = slice.split_at_mut(left);
-    let mut fst = &mut fst[..right];
-    let mut snd = snd;
-    if fst.len() >= snd.len() {
-        std::mem::swap(&mut fst, &mut snd);
-    }
-    qsort(fst, cmp)?;
-    qsort(snd, cmp)
+    Ok((left, right))
 }
 
 // Each key as one integer ordered as the comparison below orders
@@ -624,6 +642,28 @@ mod tests {
         qsort::<_, ()>(&mut v, &mut |a, b| Ok(a.0.cmp(&b.0))).unwrap();
         let keys: Vec<i32> = v.iter().map(|x| x.0).collect();
         assert_eq!(keys, vec![1, 1, 1, 2, 2, 3, 3]);
+    }
+
+    /// The first element is the one `qsort` puts there, equal keys included.
+    #[test]
+    fn qsort_first_is_the_first_of_qsort() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        for n in (0..60).chain([500, 5000]) {
+            for keys in [2, 5, 1000] {
+                let v: Vec<(u64, usize)> = (0..n)
+                    .map(|i| {
+                        seed ^= seed << 13;
+                        seed ^= seed >> 7;
+                        seed ^= seed << 17;
+                        (seed % keys, i)
+                    })
+                    .collect();
+                let (mut a, mut b) = (v.clone(), v);
+                qsort::<_, ()>(&mut a, &mut |x, y| Ok(x.0.cmp(&y.0))).unwrap();
+                qsort_first(&mut b, &mut |x, y| x.0.cmp(&y.0));
+                assert_eq!(a.first(), b.first());
+            }
+        }
     }
 
     /// sortOn's numeric keys give the comparison's results.
