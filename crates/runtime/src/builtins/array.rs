@@ -275,11 +275,14 @@ fn sort_on(this: Val, a: &[Val]) -> R {
         _ if opts_v.is_undef() => vec![0],
         _ => vec![conv::to_int32(opts_v)?],
     };
-    if opts.is_empty() {
-        opts.push(0);
-    }
-    while opts.len() < names.len() {
-        opts.push(*opts.last().unwrap());
+    if opts_v.as_obj().is_some_and(|o| matches!(o.kind, ObjKind::Array(_))) {
+        // a list of options that is not as long as the names' counts for
+        // nothing (Lanterns aimed at giants or swarmlings sort like that)
+        if opts.len() != names.len() {
+            opts = vec![0; names.len().max(1)];
+        }
+    } else {
+        opts.resize(names.len().max(1), opts[0]);
     }
     let first = opts[0] & (UNIQUESORT | RETURNINDEXEDARRAY);
     let mut values: Vec<(usize, Val)> = snapshot(this)?.into_iter().enumerate().collect();

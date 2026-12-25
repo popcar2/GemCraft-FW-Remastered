@@ -299,10 +299,10 @@ pub mod f {
         Val::num(f64::from_bits(a) % f64::from_bits(b)).0
     }
     pub extern "C" fn math_sin(x: u64) -> u64 {
-        Val::num(libm::sin(f64::from_bits(x))).0
+        Val::num(crate::flash_math::sin(f64::from_bits(x))).0
     }
     pub extern "C" fn math_cos(x: u64) -> u64 {
-        Val::num(libm::cos(f64::from_bits(x))).0
+        Val::num(crate::flash_math::cos(f64::from_bits(x))).0
     }
     pub extern "C" fn math_tan(x: u64) -> u64 {
         Val::num(libm::tan(f64::from_bits(x))).0
@@ -314,10 +314,10 @@ pub mod f {
         Val::num(libm::acos(f64::from_bits(x))).0
     }
     pub extern "C" fn math_atan(x: u64) -> u64 {
-        Val::num(libm::atan(f64::from_bits(x))).0
+        Val::num(crate::flash_math::atan(f64::from_bits(x))).0
     }
     pub extern "C" fn math_atan2(y: u64, x: u64) -> u64 {
-        Val::num(libm::atan2(f64::from_bits(y), f64::from_bits(x))).0
+        Val::num(crate::flash_math::atan2(f64::from_bits(y), f64::from_bits(x))).0
     }
     pub extern "C" fn math_pow(x: u64, y: u64) -> u64 {
         Val::num(crate::builtins::math::pow(f64::from_bits(x), f64::from_bits(y))).0
@@ -326,7 +326,7 @@ pub mod f {
         Val::num(libm::exp(f64::from_bits(x))).0
     }
     pub extern "C" fn math_log(x: u64) -> u64 {
-        Val::num(libm::log(f64::from_bits(x))).0
+        Val::num(crate::flash_math::log(f64::from_bits(x))).0
     }
     pub extern "C" fn math_random() -> u64 {
         Val::num(crate::builtins::math::random()).0

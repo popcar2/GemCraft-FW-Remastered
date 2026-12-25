@@ -50,6 +50,9 @@ layout! {
         bar_left: "healthBarTimeLeft", abi::K_NUMBER;
         giant: "isGiant", abi::K_BOOLEAN;
         swarmling: "isSwarmling", abi::K_BOOLEAN;
+        jitter_time: "swarmlingBodyDiffChangeTimer", abi::K_NUMBER;
+        jitter_x: "swarmlingBodyDiffX", abi::K_NUMBER;
+        jitter_y: "swarmlingBodyDiffY", abi::K_NUMBER;
         phase: "speedModPhase", abi::K_INT;
         smp1: "smp1StartTimer", abi::K_NUMBER;
         smp2: "smp2StartTimer", abi::K_NUMBER;
@@ -124,12 +127,15 @@ layout! {
 }
 static ME: LayoutCell<Me> = LayoutCell::new();
 
-/// `look`: how many random numbers it takes (0 to 3) before it may enter a
-/// new sector...
+/// `look`: how many random numbers it takes (0 to 2) for its speed and its
+/// arms...
 const DRAWS: u8 = 3;
-/// ...and that it does so, once (needs more, see `draws_to_enter`)
-const ENTERS: u8 = 4;
+/// ...that it is a swarmling and walks (needs more, see `jitters`)...
 const SWARMLING: u8 = 8;
+/// ...that it takes one more for turning...
+const TURNS: u8 = 16;
+/// ...and that it enters a new sector, once (see `draws_to_enter`)
+const ENTERS: u8 = 4;
 /// `look`: an effect on it ends, and nothing else happens to others: for
 /// the translated method, in order
 const ENDS: u8 = 253;
@@ -237,16 +243,25 @@ fn look(s: &[Val], l: &Me, v: f64, paths: Option<&Paths>) -> u8 {
         let (dx, dy, p) = stride(s, l, giant, phase);
         (x, y, phase) = (x + dx, y + dy, p);
         if checks(distance, k) && sector_at(x, y) as f64 == next {
-            let once = !giant && paths.is_some_and(|p| p.enters_once(s, l, x, y, v - (k + 1) as f64));
+            let once = !giant && paths.is_some_and(|p| p.enters_once(s, l, x, y, v.ceil() - (k + 1) as f64));
             if !once {
                 return SERIAL;
             }
-            entered = if is(s, l.swarmling) { ENTERS | SWARMLING } else { ENTERS };
+            entered = ENTERS;
             break;
         }
         k += 1;
     }
-    (new_speed as u8 + arms as u8 + turning as u8) | entered
+    let swarmling = if is(s, l.swarmling) { SWARMLING } else { 0 };
+    (new_speed as u8 + arms as u8) | swarmling | if turning { TURNS } else { 0 } | entered
+}
+
+/// Does a swarmling's body move aside in this frame (two more random
+/// numbers), `r` being the one it takes for this? `time`: its timer before
+/// the frame.
+#[inline(always)]
+fn jitters(time: f64, r: f64) -> bool {
+    time > 1.0 + r * 2.0
 }
 
 /// Can a monster an effect on which ends neither die of poison in this frame
@@ -268,7 +283,14 @@ fn ends_quietly(s: &[Val], l: &Me, v: f64) -> Option<bool> {
     }
     // (speedCos as it was set may still count)
     reach += v * n(s, l.speed_cos).hypot(n(s, l.speed_sin)) * 1.05;
-    Some(away(s[l.target_id].as_i32() as f64, n(s, l.x), n(s, l.y)) > reach)
+    Some(stays_inside(n(s, l.x), n(s, l.y), reach) && away(s[l.target_id].as_i32() as f64, n(s, l.x), n(s, l.y)) > reach)
+}
+
+/// Is all within `reach` of (x, y) on the field? (Beyond its sides a place
+/// counts as a sector of the row above or below: see `sector_at`.)
+#[inline(always)]
+fn stays_inside(x: f64, y: f64, reach: f64) -> bool {
+    x >= reach && y >= reach && x < 1680.0 - reach && y < 1064.0 - reach
 }
 
 /// How far (x, y) is from `sector`, at least.
@@ -318,14 +340,14 @@ impl Paths {
         if s[l.target].0 != self.orb.0 || s[l.target_id].as_i32() != self.orb_id || sector == self.orb_id {
             return false;
         }
-        if !(x >= 0.0 && y >= 0.0 && x < 1680.0 && y < 1064.0) || self.distances.get(sector as usize).copied().and_then(num).is_none() {
+        if self.distances.get(sector as usize).copied().and_then(num).is_none() {
             return false;
         }
         let Some(ways) = self.from(sector) else { return false };
         // (no faster than this, whatever speedMod becomes: 1.25 at most)
         let mult = (n(s, l.speed) * n(s, l.orblet_mult)) * n(s, l.snow_mult);
         let reach = 0.01 + 1.001 * left * mult.abs() * n(s, l.speed_mod).abs().max(1.25);
-        ways.iter().all(|w| {
+        stays_inside(x, y, reach) && ways.iter().all(|w| {
             num(*w).filter(|w| *w >= 0.0 && *w < 2280.0).is_some_and(|w| away(w, x, y) > reach)
         })
     }
@@ -516,7 +538,14 @@ fn moves(s: &mut [Val], l: &Me, v: f64, t: f64, rnd: &mut impl FnMut() -> f64, p
     if is(s, l.slowed) {
         sub(s, l.slow_left, t);
     }
-    if !is(s, l.swarmling) {
+    if is(s, l.swarmling) {
+        let time = n(s, l.jitter_time);
+        s[l.jitter_time] = raw(time + 1.0);
+        if jitters(time, rnd()) {
+            s[l.jitter_x] = raw(rnd() * 1.0 - 0.5);
+            s[l.jitter_y] = raw(rnd() * 1.0 - 0.5);
+        }
+    } else {
         let (a, b) = match (giant, is(s, l.asym)) {
             (true, true) => (0.035, 0.026),
             (true, false) => (0.035, 0.035),
@@ -819,6 +848,16 @@ impl Ahead {
             let kind = self.kinds[i];
             if kind < ENDS {
                 self.draws.extend((0..kind & DRAWS).map(|_| math::random()));
+                if kind & SWARMLING != 0 {
+                    let r = math::random();
+                    self.draws.push(r);
+                    if jitters(n(&list[i].as_obj()?.slots, l.jitter_time), r) {
+                        self.draws.extend([math::random(), math::random()]);
+                    }
+                }
+                if kind & TURNS != 0 {
+                    self.draws.push(math::random());
+                }
                 if let (true, Some(p)) = (kind & ENTERS != 0, &paths) {
                     p.draws_to_enter(self.sectors[i], kind & SWARMLING != 0, &mut self.draws);
                 }
@@ -880,9 +919,17 @@ impl Ahead {
                     continue;
                 }
                 let Some(o) = list[i].as_obj() else { continue };
-                let mut mine = draws[first[i] as usize..].iter();
-                let r = advance(&mut o.slots, l, la, v, &mut || mine.next().copied().unwrap_or(0.0), paths.as_ref());
-                debug_assert!(matches!(r, Ok(None)));
+                let end = first.get(i + 1).map_or(draws.len(), |&e| e as usize);
+                let mut mine = draws[first[i] as usize..end].iter();
+                let mut short = false;
+                let r = advance(&mut o.slots, l, la, v, &mut || mine.next().copied().unwrap_or_else(|| {
+                    short = true;
+                    0.0
+                }), paths.as_ref());
+                // `look` was right about it? (GCFW_FAST_WHY tells)
+                if short || mine.next().is_some() || !matches!(r, Ok(None)) {
+                    why("Monster.doEnterFrame: NOT AS FORESEEN");
+                }
             }
         });
 

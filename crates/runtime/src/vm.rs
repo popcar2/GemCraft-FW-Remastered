@@ -290,7 +290,8 @@ impl Vm {
             root_hooks: Vec::new(),
             weak_hooks: Vec::new(),
             missing: FxHashSet::default(),
-            virtual_ms: None,
+            // (the deep check compares runs: they must read the same clock from the start)
+            virtual_ms: crate::log::env_flag!("GCFW_STATE_DEEP").then_some(0.0),
         }
     }
 

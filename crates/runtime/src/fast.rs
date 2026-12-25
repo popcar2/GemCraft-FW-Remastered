@@ -168,21 +168,20 @@ fn via_val(d: f64) -> f64 {
 
 #[inline(always)]
 fn cos(x: f64) -> f64 {
-    via_val(libm::cos(x))
+    via_val(crate::flash_math::cos(x))
 }
 #[inline(always)]
 fn sin(x: f64) -> f64 {
-    via_val(libm::sin(x))
+    via_val(crate::flash_math::sin(x))
 }
-/// (sin(x), cos(x)): the same bits as from the two above, for less.
+/// (sin(x), cos(x)), as from the two above.
 #[inline(always)]
 fn sin_cos(x: f64) -> (f64, f64) {
-    let (s, c) = libm::sincos(x);
-    (via_val(s), via_val(c))
+    (sin(x), cos(x))
 }
 #[inline(always)]
 fn atan2(y: f64, x: f64) -> f64 {
-    via_val(libm::atan2(y, x))
+    via_val(crate::flash_math::atan2(y, x))
 }
 
 /// Slot index of field `name` in `t` (a single slot of that name of `kind`).
@@ -405,6 +404,103 @@ pub fn state_log(frame: u32) {
     let mut d = Hash(0xcbf29ce484222325);
     crate::flash::bitmapdata::log_numbers(&mut |x| d.u64(x));
     eprintln!("[state] {frame} {n} {:016x} {:016x}", h.0, d.0);
+    if crate::log::env_flag!("GCFW_STATE_DEEP") {
+        let (n, h) = deep_hash();
+        eprintln!("[deep] {frame} {n} {h:016x}");
+    }
+}
+
+/// GCFW_STATE_DEEP=1 (with GCFW_STATE_LOG=1): hash everything the game can
+/// reach from the static variables of its classes, however deep: each
+/// field, array element and dynamic property, bit for bit, and which object
+/// is which (objects are numbered as they are met). Not in it: what native
+/// objects keep to themselves (display objects: see GCFW_SCENE_LOG) and the
+/// variables of closures. Returns the number of objects, and the hash.
+fn deep_hash() -> (usize, u64) {
+    let mut classes: Vec<(&String, *mut ClassRt)> = crate::vm::vm().classes_by_name.iter().map(|(n, &c)| (n, c)).collect();
+    classes.sort();
+    let mut h = Deep { h: 0, seen: Default::default(), queue: Vec::new() };
+    for x in crate::builtins::math::rng_state() {
+        h.mix(x);
+    }
+    for (_, c) in classes {
+        // SAFETY: classes are never freed
+        h.val(Val::obj(unsafe { (*c).class_obj }));
+    }
+    let mut k = 0;
+    while let Some(&o) = h.queue.get(k) {
+        // SAFETY: reached from the classes, and nothing is freed meanwhile
+        h.object(unsafe { &*o });
+        k += 1;
+    }
+    (k, h.h)
+}
+
+struct Deep {
+    h: u64,
+    seen: rustc_hash::FxHashMap<*mut Obj, u64>,
+    queue: Vec<*mut Obj>,
+}
+
+impl Deep {
+    fn mix(&mut self, x: u64) {
+        self.h = (self.h.rotate_left(23) ^ x).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+    fn text(&mut self, s: &crate::gc::Str) {
+        self.mix(s.chars.len() as u64);
+        for &c in s.chars.iter() {
+            self.mix(c as u64);
+        }
+    }
+    fn val(&mut self, v: Val) {
+        if let Some(s) = v.as_str() {
+            self.text(s);
+        } else if v.is_obj() {
+            let p = v.obj_ptr();
+            if p.is_null() {
+                return self.mix(1);
+            }
+            let next = self.seen.len() as u64;
+            let id = *self.seen.entry(p).or_insert(next);
+            if id == next {
+                self.queue.push(p);
+            }
+            self.mix(id);
+        } else {
+            self.mix(v.0);
+        }
+    }
+    fn object(&mut self, o: &Obj) {
+        let class = o.class;
+        if !class.is_null() {
+            // SAFETY: classes are never freed
+            for b in unsafe { (*class).full_name.bytes() } {
+                self.mix(b as u64);
+            }
+        }
+        // (in the ABC's order of the slots, whatever their layout)
+        for i in 0..o.slots.len() {
+            let k = if class.is_null() || matches!(o.kind, ObjKind::Class(_)) { i } else { o.class().itraits.place(i) };
+            self.val(o.slots[k]);
+        }
+        if let Some(d) = &o.dynp {
+            for (k, v) in d.keys.iter().zip(&d.vals) {
+                // SAFETY: a name in use
+                self.text(unsafe { &**k });
+                self.val(*v);
+            }
+        }
+        let list = match &o.kind {
+            ObjKind::Array(a) => a,
+            ObjKind::Vector(v) => &v.items,
+            ObjKind::ByteArray(b) => return b.data.iter().for_each(|&b| self.mix(b as u64)),
+            _ => return,
+        };
+        self.mix(list.len() as u64);
+        for &v in list {
+            self.val(v);
+        }
+    }
 }
 
 struct Hash(u64);

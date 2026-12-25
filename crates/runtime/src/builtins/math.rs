@@ -1,5 +1,6 @@
 //! Math. Uses `libm` so results are bit-identical on every platform.
 
+use crate::flash_math;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use super::*;
@@ -35,7 +36,8 @@ pub fn random() -> f64 {
     let s1 = s1 ^ s0 ^ (s1 >> 17) ^ (s0 >> 26);
     RNG[0].store(s0, Relaxed);
     RNG[1].store(s1, Relaxed);
-    (s1.wrapping_add(s0) >> 11) as f64 / (1u64 << 53) as f64
+    // (as many bits as Flash's have)
+    (s1.wrapping_add(s0) >> 33) as f64 / (1u64 << 31) as f64
 }
 
 /// Flash computes Math.round as floor(x + 0.5), including its edge cases.
@@ -43,12 +45,7 @@ pub fn round(x: f64) -> f64 {
     libm::floor(x + 0.5)
 }
 
-pub fn pow(x: f64, y: f64) -> f64 {
-    if y.is_nan() || (x.abs() == 1.0 && y.is_infinite()) {
-        return f64::NAN;
-    }
-    libm::pow(x, y)
-}
+pub use crate::flash_math::pow;
 
 fn f1(a: &[Val], g: fn(f64) -> f64) -> R {
     Ok(Val::num(g(arg_num(a, 0, f64::NAN)?)))
@@ -97,15 +94,15 @@ pub fn install() {
     smethod(m, "abs", |_, a| f1(a, libm::fabs));
     smethod(m, "acos", |_, a| f1(a, libm::acos));
     smethod(m, "asin", |_, a| f1(a, libm::asin));
-    smethod(m, "atan", |_, a| f1(a, libm::atan));
-    smethod(m, "atan2", |_, a| Ok(Val::num(libm::atan2(arg_num(a, 0, f64::NAN)?, arg_num(a, 1, f64::NAN)?))));
+    smethod(m, "atan", |_, a| f1(a, flash_math::atan));
+    smethod(m, "atan2", |_, a| Ok(Val::num(flash_math::atan2(arg_num(a, 0, f64::NAN)?, arg_num(a, 1, f64::NAN)?))));
     smethod(m, "ceil", |_, a| f1(a, libm::ceil));
-    smethod(m, "cos", |_, a| f1(a, libm::cos));
+    smethod(m, "cos", |_, a| f1(a, flash_math::cos));
     smethod(m, "exp", |_, a| f1(a, libm::exp));
     smethod(m, "floor", |_, a| f1(a, libm::floor));
-    smethod(m, "log", |_, a| f1(a, libm::log));
+    smethod(m, "log", |_, a| f1(a, flash_math::log));
     smethod(m, "round", |_, a| f1(a, round));
-    smethod(m, "sin", |_, a| f1(a, libm::sin));
+    smethod(m, "sin", |_, a| f1(a, flash_math::sin));
     smethod(m, "sqrt", |_, a| f1(a, libm::sqrt));
     smethod(m, "tan", |_, a| f1(a, libm::tan));
     smethod(m, "pow", |_, a| Ok(Val::num(pow(arg_num(a, 0, f64::NAN)?, arg_num(a, 1, f64::NAN)?))));

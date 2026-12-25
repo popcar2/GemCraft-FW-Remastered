@@ -76,6 +76,7 @@ mod errors;
 mod fast;
 mod files;
 mod flash;
+mod flash_math;
 mod gc;
 mod gpu;
 mod imports;

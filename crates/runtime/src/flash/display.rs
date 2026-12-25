@@ -56,6 +56,8 @@ pub struct Disp {
     pub sx: f64,
     pub sy: f64,
     pub rot: f64,
+    /// `rot` in degrees, as the scripts gave it
+    pub degrees: f64,
     pub skew_y: f64,
     pub cxform: CxForm,
     pub visible: bool,
@@ -109,6 +111,7 @@ impl Disp {
             sx: 1.0,
             sy: 1.0,
             rot: 0.0,
+            degrees: 0.0,
             skew_y: 0.0,
             cxform: CxForm::IDENTITY,
             visible: true,
@@ -175,6 +178,7 @@ impl Disp {
         self.sx = libm::hypot(m.a, m.b);
         self.sy = libm::hypot(m.c, m.d);
         self.rot = libm::atan2(m.b, m.a);
+        self.degrees = self.rot.to_degrees();
         self.skew_y = libm::atan2(-m.c, m.d);
     }
 
@@ -193,6 +197,11 @@ impl Disp {
     pub fn is_container(&self) -> bool {
         matches!(self.kind, DKind::Container | DKind::Stage)
     }
+}
+
+/// A scale as it reads back: Flash keeps it as a percentage (and no -0).
+fn percent(scale: f64) -> f64 {
+    scale * 100.0 / 100.0 + 0.0
 }
 
 /// Display state of an object known to be a display object.
@@ -1223,14 +1232,14 @@ fn install_display_object(c: &mut Classes) {
     accessor(d, "z", |_, _| Ok(Val::num(0.0)), |_, _| Ok(Val::UNDEF));
     accessor(d, "scaleX", |t, _| Ok(Val::num(dsp(t)?.sx)), |t, a| {
         let d = dsp(t)?;
-        d.sx = num_arg(a)?;
+        d.sx = percent(num_arg(a)?);
         d.rebuild_matrix();
         d.script_transform = true;
         Ok(Val::UNDEF)
     });
     accessor(d, "scaleY", |t, _| Ok(Val::num(dsp(t)?.sy)), |t, a| {
         let d = dsp(t)?;
-        d.sy = num_arg(a)?;
+        d.sy = percent(num_arg(a)?);
         d.rebuild_matrix();
         d.script_transform = true;
         Ok(Val::UNDEF)
@@ -1239,7 +1248,7 @@ fn install_display_object(c: &mut Classes) {
     accessor(
         d,
         "rotation",
-        |t, _| Ok(Val::num(dsp(t)?.rot.to_degrees())),
+        |t, _| Ok(Val::num(dsp(t)?.degrees)),
         |t, a| {
             let d = dsp(t)?;
             let mut deg = num_arg(a)? % 360.0;
@@ -1254,6 +1263,7 @@ fn install_display_object(c: &mut Classes) {
             let r = deg.to_radians();
             d.skew_y += r - d.rot;
             d.rot = r;
+            d.degrees = deg + 0.0;
             d.rebuild_matrix();
             d.script_transform = true;
             Ok(Val::UNDEF)
@@ -1304,7 +1314,7 @@ fn install_display_object(c: &mut Classes) {
         |t, a| {
             // stored as 8.8 fixed point, like Flash
             let v = num_arg(a)?;
-            let q = if v.is_nan() { 0.0 } else { ((v * 256.0) as i16) as f64 / 256.0 };
+            let q = if v.is_nan() { 0.0 } else { ((v * 256.0) as i64 as i16) as f64 / 256.0 };
             dsp(t)?.cxform.mul[3] = q;
             Ok(Val::UNDEF)
         },

@@ -49,6 +49,7 @@ pub fn str_to_number(c: &[u16]) -> f64 {
         let bytes = body.as_bytes();
         let mut i = 0;
         let mut digits = 0;
+        let mut decimals = 0;
         while i < bytes.len() && bytes[i].is_ascii_digit() {
             i += 1;
             digits += 1;
@@ -58,13 +59,17 @@ pub fn str_to_number(c: &[u16]) -> f64 {
             while i < bytes.len() && bytes[i].is_ascii_digit() {
                 i += 1;
                 digits += 1;
+                decimals += 1;
             }
         }
+        let mantissa = &bytes[..i];
+        let mut exp = 0;
         if digits == 0 {
             return f64::NAN;
         }
         if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
             i += 1;
+            let e = i;
             if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
                 i += 1;
             }
@@ -72,14 +77,19 @@ pub fn str_to_number(c: &[u16]) -> f64 {
             while i < bytes.len() && bytes[i].is_ascii_digit() {
                 i += 1;
             }
-            if st == i {
-                return f64::NAN;
+            // (Flash takes an exponent without digits for 0)
+            if st < i {
+                exp = body[e..].parse::<i32>().unwrap_or(if bytes[e] == b'-' { -9999 } else { 9999 });
             }
         }
         if i != bytes.len() {
             return f64::NAN;
         }
-        body.parse::<f64>().unwrap_or(f64::NAN)
+        if exp - decimals < -300 {
+            body.parse::<f64>().unwrap_or(f64::NAN)
+        } else {
+            crate::flash_math::decimal(mantissa.iter().filter(|b| b.is_ascii_digit()).map(|b| b - b'0'), exp - decimals)
+        }
     };
     if neg {
         -v
