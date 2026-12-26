@@ -12,14 +12,13 @@ use winapi::{
         hidusage::{HID_USAGE_GENERIC_MOUSE, HID_USAGE_PAGE_GENERIC},
         minwindef::{DWORD, HIWORD, LOWORD, LPARAM, LRESULT, MAX_PATH, TRUE, UINT, WPARAM},
         ntdef::NULL,
-        windef::{HBRUSH, HCURSOR, HDC, HICON, HWND, POINT, RECT},
+        windef::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, HBRUSH, HCURSOR, HDC, HICON, HWND, POINT, RECT},
         windowsx::{GET_X_LPARAM, GET_Y_LPARAM},
     },
     um::{
         imm::{HIMC, ImmGetContext, ImmReleaseContext},
         libloaderapi::{GetModuleHandleW, GetProcAddress},
         shellapi::{DragAcceptFiles, DragQueryFileW, HDROP},
-        shellscalingapi::*,
         wingdi::*,
         winuser::*,
     },
@@ -90,6 +89,7 @@ extern "system" {
 const IACE_CHILDREN: DWORD = 0x0001;
 
 mod clipboard;
+mod flip;
 mod keycodes;
 mod libopengl32;
 mod wgl;
@@ -111,6 +111,10 @@ pub(crate) struct WindowsDisplay {
     exclusive: bool,
     /// another window was switched to: minimize if fullscreen is exclusive
     deactivated: bool,
+    /// gcfw-recomp patch: shows the pictures (None: SwapBuffers does), and
+    /// how many refreshes each is shown for at least
+    flip: Option<flip::Flip>,
+    swap_interval: i32,
     /// how far the wheel was turned since the last whole notch
     wheel: i32,
     dpi_aware: bool,
@@ -235,11 +239,12 @@ impl WindowsDisplay {
         let win_style = get_win_style(self.fullscreen, self.window_resizable);
         let win_style_ex: DWORD = unsafe { GetWindowLongA(self.wnd, GWL_EXSTYLE) as _ };
         if unsafe {
-            AdjustWindowRectEx(
+            AdjustWindowRectExForDpi(
                 &mut rect as *mut _ as _,
                 win_style,
                 false as _,
                 win_style_ex,
+                GetDpiForWindow(self.wnd),
             )
         } != 0
         {
@@ -336,7 +341,7 @@ impl WindowsDisplay {
                 // window's monitor
                 let (w, h) = self.start_size;
                 let mut r = RECT { left: 0, top: 0, right: w, bottom: h };
-                AdjustWindowRectEx(&mut r, win_style, false as _, WS_EX_APPWINDOW | WS_EX_WINDOWEDGE);
+                AdjustWindowRectExForDpi(&mut r, win_style, false as _, WS_EX_APPWINDOW | WS_EX_WINDOWEDGE, GetDpiForWindow(self.wnd));
                 let (ww, wh) = (r.right - r.left, r.bottom - r.top);
                 let m = monitor.unwrap_or(RECT { left: 0, top: 0, right: ww, bottom: wh });
                 SetWindowPos(
@@ -364,13 +369,44 @@ impl WindowsDisplay {
     /// Graphics drivers give an OpenGL window that covers a screen exactly
     /// the screen to itself. A borderless one is therefore one column wider,
     /// past the screen's right edge; the program is not told of the column.
+    /// (Only where SwapBuffers shows the pictures. With a flip swap chain a
+    /// window over the whole screen stays an ordinary one, and must fit the
+    /// screen exactly for its pictures to go there directly.)
     fn spare_column(&self) -> i32 {
-        (self.fullscreen && !self.exclusive) as i32
+        (self.fullscreen && !self.exclusive && self.flip.is_none()) as i32
+    }
+
+    /// Show pictures with a flip swap chain, if the driver can.
+    unsafe fn init_flip(&mut self) {
+        let size = {
+            let d = crate::native_display().lock().unwrap();
+            (d.screen_width, d.screen_height)
+        };
+        let address = self.libopengl32.wglGetProcAddress;
+        self.flip = flip::Flip::new(self.wnd, size, |name| address(name.as_ptr() as *const _));
+        crate::native_display().lock().unwrap().framebuffer = self.flip.as_ref().map_or(0, |f| f.framebuffer());
+    }
+
+    fn set_swap_interval(&mut self, interval: i32) {
+        self.swap_interval = interval;
+        if self.flip.is_none() {
+            // (null where the driver decides)
+            let p = (self.libopengl32.wglGetProcAddress)(b"wglSwapIntervalEXT\0".as_ptr() as *const _);
+            if !p.is_null() {
+                // SAFETY: the signature in WGL_EXT_swap_control
+                let f: unsafe extern "system" fn(i32) -> i32 = unsafe { std::mem::transmute(p) };
+                unsafe { f(interval) };
+            }
+        }
     }
 
     /// Show what was drawn. The spare column may be seen on a screen to the
     /// right: it is black.
-    unsafe fn swap_buffers(&self) {
+    unsafe fn swap_buffers(&mut self) {
+        if let Some(f) = &mut self.flip {
+            f.present(self.swap_interval);
+            return;
+        }
         if self.spare_column() > 0 && !self.iconified {
             use super::gl::*;
             let (w, h) = {
@@ -570,6 +606,20 @@ unsafe extern "system" fn win32_wndproc(
                 }
                 _ => {}
             }
+        }
+        // gcfw-recomp patch: the window came to a monitor of another density,
+        // or its monitor's was changed
+        WM_DPICHANGED if payload.dpi_aware => {
+            let scale = LOWORD(wparam as _) as f32 / 96.0;
+            payload.window_scale = scale;
+            payload.content_scale = scale;
+            crate::native_display().lock().unwrap().dpi_scale = scale;
+            if !payload.fullscreen {
+                // the same size to the eye, where Windows proposes
+                let r = &*(lparam as *const RECT);
+                SetWindowPos(hwnd, NULL as _, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            return 0;
         }
         WM_ERASEBKGND => {
             return 1;
@@ -1204,6 +1254,9 @@ impl WindowsDisplay {
                 if fb_width != d.screen_width || fb_height != d.screen_height {
                     d.screen_width = fb_width;
                     d.screen_height = fb_height;
+                    if let Some(f) = &mut self.flip {
+                        f.resize((fb_width, fb_height));
+                    }
                     return true;
                 }
 
@@ -1227,21 +1280,9 @@ impl WindowsDisplay {
 
     unsafe fn init_dpi(&mut self, high_dpi: bool) {
         self.dpi_aware = high_dpi;
-        // get dpi scale factor for main monitor
         if self.dpi_aware {
-            let pt = POINT { x: 1, y: 1 };
-            let hm = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
-            let mut dpix: UINT = 0;
-            let mut dpiy: UINT = 0;
-            let hr = GetDpiForMonitor(
-                hm,
-                MDT_EFFECTIVE_DPI,
-                &mut dpix as *mut _ as _,
-                &mut dpiy as *mut _ as _,
-            );
-            assert_eq!(hr, 0);
-            //  clamp window scale to an integer factor
-            self.window_scale = dpix as f32 / 96.0;
+            // (gcfw-recomp patch: of the monitor the window is on)
+            self.window_scale = GetDpiForWindow(self.wnd) as f32 / 96.0;
         }
         if high_dpi {
             self.content_scale = self.window_scale;
@@ -1268,6 +1309,7 @@ impl WindowsDisplay {
             SetWindowPosition { new_x, new_y } => self.set_window_position(new_x, new_y),
             SetFullscreen(fullscreen) => self.set_fullscreen(fullscreen),
             SetFullscreenExclusive(exclusive) => self.set_exclusive(exclusive),
+            SetSwapInterval(interval) => self.set_swap_interval(interval),
             ShowKeyboard(show) => {
                 // On Windows, ShowKeyboard controls IME state
                 if show {
@@ -1292,7 +1334,12 @@ where
 {
     unsafe {
         if conf.high_dpi {
-            SetProcessDPIAware();
+            // gcfw-recomp patch: aware of each monitor's density. Aware of
+            // the main one's only, Windows shrank or stretched the picture
+            // on all others.
+            if SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) == 0 {
+                SetProcessDPIAware();
+            }
         }
         let (wnd, dc) = create_window(
             &conf.window_title,
@@ -1315,6 +1362,8 @@ where
             start_size: (conf.window_width as i32, conf.window_height as i32),
             exclusive: false,
             deactivated: false,
+            flip: None,
+            swap_interval: conf.platform.swap_interval.unwrap_or(1),
             wheel: 0,
             dpi_aware: false,
             window_resizable: conf.window_resizable,
@@ -1362,6 +1411,11 @@ where
         // IMPORTANT: Show window AFTER WGL context is created
         // This ensures IME initializes correctly when window gains focus
         ShowWindow(wnd, SW_SHOW);
+
+        // (before the program looks which framebuffer is the window's)
+        if wgl.nv_dx_interop2 {
+            display.init_flip();
+        }
 
         // Register for raw mouse input (needed for raw_mouse_motion event)
         let mut rawinputdevice: RAWINPUTDEVICE = std::mem::zeroed();
@@ -1434,6 +1488,7 @@ where
             }
         }
 
+        display.flip = None;
         (display.libopengl32.wglDeleteContext)(gl_ctx);
         DestroyWindow(wnd);
     }

@@ -199,6 +199,8 @@ pub struct Wgl {
     arb_create_context_profile: bool,
     ext_swap_control: bool,
     arb_pixel_format: bool,
+    /// gcfw-recomp patch: OpenGL and Direct3D can share textures
+    pub nv_dx_interop2: bool,
 }
 
 unsafe fn get_wgl_proc_address<T>(libopengl32: &mut LibOpengl32, proc: &str) -> Option<T> {
@@ -276,6 +278,7 @@ impl Wgl {
         let arb_create_context_profile = wgl_ext_supported("WGL_ARB_create_context_profile");
         let ext_swap_control = wgl_ext_supported("WGL_EXT_swap_control");
         let arb_pixel_format = wgl_ext_supported("WGL_ARB_pixel_format");
+        let nv_dx_interop2 = wgl_ext_supported("WGL_NV_DX_interop2");
         assert!(arb_pixel_format, "WGL_ARB_pixel_format is required");
 
         (display.libopengl32.wglDeleteContext)(rc);
@@ -292,6 +295,7 @@ impl Wgl {
             arb_create_context_profile,
             ext_swap_control,
             arb_pixel_format,
+            nv_dx_interop2,
         }
     }
 

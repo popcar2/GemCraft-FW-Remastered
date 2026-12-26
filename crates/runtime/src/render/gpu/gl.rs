@@ -546,6 +546,8 @@ struct Vec_ {
 }
 
 pub struct Gpu {
+    /// the framebuffer shown in the window
+    window: GLuint,
     vao: GLuint,
     vbo: GLuint,
     draw: Prog,
@@ -777,6 +779,7 @@ impl Gpu {
             }
         };
         Ok(Gpu {
+            window: miniquad::window::framebuffer(),
             vao,
             vbo,
             draw,
@@ -1038,7 +1041,7 @@ impl Gpu {
                 copy(GL_TEXTURE_2D, 0, *x as i32, *y as i32, 0, sy, *pw as i32, *ph as i32);
                 sy += *ph as i32;
             }
-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glBindFramebuffer(GL_FRAMEBUFFER, self.window);
         }
         true
     }
@@ -1349,7 +1352,7 @@ impl Gpu {
     /// Draw a texture (its part `uv`) over the window at (x, y, w, h) pixels.
     fn window_quad(&mut self, tex: GLuint, uv: [(f32, f32); 4], win: (i32, i32), r: (f32, f32, f32, f32), b: Blend) {
         // the window's framebuffer has rows going up: flip the quad
-        let t = Tgt { fbo: 0, ox: 0, oy: 0, w: win.0, h: win.1, clip: IRect::wh(win.0, win.1) };
+        let t = Tgt { fbo: self.window, ox: 0, oy: 0, w: win.0, h: win.1, clip: IRect::wh(win.0, win.1) };
         let (x0, x1) = (r.0 as f64, (r.0 + r.2) as f64);
         let (y0, y1) = ((win.1 as f32 - r.1) as f64, (win.1 as f32 - r.1 - r.3) as f64);
         let q = Quad { pos: [(x0, y0), (x1, y0), (x1, y1), (x0, y1)], uv, uv2: UV };
@@ -1364,7 +1367,7 @@ impl Gpu {
         unsafe {
             glBindFramebuffer(GL_FRAMEBUFFER, s.fbo);
             glReadPixels(0, 0, s.w, s.h, GL_BGRA, GL_UNSIGNED_BYTE, px.as_mut_ptr() as *mut _);
-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glBindFramebuffer(GL_FRAMEBUFFER, self.window);
         }
         Some((px, s.w, s.h))
     }
@@ -2321,7 +2324,7 @@ impl Gpu {
             }
         }
         unsafe {
-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glBindFramebuffer(GL_FRAMEBUFFER, self.window);
             glBindVertexArray(0);
             glColorMask(1, 1, 1, 1);
         }

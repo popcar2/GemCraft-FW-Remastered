@@ -19,9 +19,13 @@ cranelift-codegen = "0.138"
 cranelift-frontend = "0.138"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
-# miniquad 0.4.11 with one change (vendor/miniquad/src/native/windows/wgl.rs):
-# on Windows it asks for an OpenGL 3.3 context before 3.1. Unpatched, NVIDIA
-# drivers give 3.1 and the GPU renderer falls back to drawing on the CPU.
+# miniquad 0.4.11 with changes (marked "gcfw-recomp patch"). On Windows:
+# - it asks for an OpenGL 3.3 context before 3.1. Unpatched, NVIDIA drivers
+#   give 3.1 and the GPU renderer falls back to drawing on the CPU
+#   (vendor/miniquad/src/native/windows/wgl.rs);
+# - pictures are shown through a DXGI flip swap chain (windows/flip.rs), at
+#   the full rate of the screen the window is on;
+# - the window is aware of each monitor's density.
 [patch.crates-io]
 miniquad = { path = "vendor/miniquad" }
 

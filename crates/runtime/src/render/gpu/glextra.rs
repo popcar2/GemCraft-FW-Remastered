@@ -15,6 +15,7 @@ pub fn copy_tex_sub_image_2d() -> Option<CopyTexSubImage2D> {
 }
 
 /// A function of the system's GL library (a zero-terminated name).
+#[cfg(unix)]
 pub fn symbol(name: &[u8]) -> Option<*mut std::ffi::c_void> {
     debug_assert!(name.ends_with(&[0]));
     sys::symbol(name)

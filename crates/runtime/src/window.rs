@@ -128,6 +128,36 @@ pub fn request_shot(path: String) {
 /// The GPU texture holding the drawn cursor.
 const CURSOR_TEX: render::gpu::TexId = u64::MAX - 1;
 
+/// Pictures the window put on the screen in the last second (0: no window,
+/// or none counted yet).
+static SHOWN_FPS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// How many frames a second the player sees.
+pub fn shown_fps() -> u32 {
+    SHOWN_FPS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Counts the pictures shown for `shown_fps`.
+struct FpsCounter {
+    since: f64,
+    n: u32,
+}
+
+impl FpsCounter {
+    /// How often the number is renewed (seconds).
+    const EVERY: f64 = 0.5;
+
+    fn count(&mut self, new_picture: bool) {
+        self.n += new_picture as u32;
+        let dt = now() - self.since;
+        if !(0.0..Self::EVERY).contains(&dt) {
+            let fps = if dt > 0.0 { (self.n as f64 / dt).round() as u32 } else { 0 };
+            SHOWN_FPS.store(fps, std::sync::atomic::Ordering::Relaxed);
+            (self.since, self.n) = (now(), 0);
+        }
+    }
+}
+
 // ------------------------------------------------------------------ between the threads
 
 /// What the window tells the game.
@@ -532,6 +562,9 @@ struct SysCursors {
     current: Option<u64>,
     /// the one set on the window
     shown: Option<u64>,
+    /// the game's current cursor image, and the screen density its cursor
+    /// was made for (the window may move to a screen of another)
+    image: Option<(CursorImage, f32)>,
     /// miniquad has cursor requests to carry out first (they would replace
     /// ours): set ours at the next update
     wait: bool,
@@ -540,7 +573,21 @@ struct SysCursors {
 impl SysCursors {
     /// A system cursor for a new image of the game's cursor, made at most
     /// once for each image.
-    fn take_image(&mut self, img: &CursorImage) {
+    fn take_image(&mut self, img: CursorImage) {
+        self.make(&img);
+        self.image = Some((img, window::dpi_scale()));
+    }
+
+    /// Make the cursor again if the window came to a screen of another density.
+    fn follow_density(&mut self) {
+        if self.image.as_ref().is_some_and(|i| i.1 != window::dpi_scale()) {
+            if let Some((img, _)) = self.image.take() {
+                self.take_image(img);
+            }
+        }
+    }
+
+    fn make(&mut self, img: &CursorImage) {
         self.current = None;
         if std::env::var_os("GCFW_DRAWN_CURSOR").is_some() {
             return;
@@ -616,6 +663,9 @@ struct App {
     limiter: crate::pacing::Limiter,
     began: f64,
     refreshes: crate::pacing::Refreshes,
+    fps: FpsCounter,
+    /// the software renderer sent a picture not shown before
+    new_frame: bool,
     /// vsync and the kind of fullscreen as they were last set on the window
     vsync: bool,
     exclusive: bool,
@@ -703,7 +753,7 @@ impl App {
             shared,
             windowed: (if o.fullscreen { 0 } else { o.width }, if o.fullscreen { 0 } else { o.height }),
             cursor,
-            sys_cursors: SysCursors { native: None, made: Vec::new(), current: None, shown: None, wait: false },
+            sys_cursors: SysCursors { native: None, made: Vec::new(), current: None, shown: None, image: None, wait: false },
             pointer: None,
             want_pointer: Pointer::Os(CursorIcon::Default),
             os_cursor: Some(CursorIcon::Default),
@@ -726,6 +776,8 @@ impl App {
             limiter: crate::pacing::Limiter::new(),
             began: now(),
             refreshes: crate::pacing::Refreshes::new(),
+            fps: FpsCounter { since: now(), n: 0 },
+            new_frame: false,
             vsync: settings::vsync(),
             exclusive: settings::exclusive_fullscreen(),
             shot: std::env::var("GCFW_GPU_SHOT").ok().and_then(|v| {
@@ -774,6 +826,7 @@ impl App {
             hitch(&format!("gpu receive ({n} vector pages, {:.1} Mpx, {groups} groups; textures {:.1} ms, vertices {:.1}, filling {:.1}; {} uploads {:.1} Mpx {:.1} ms)", px as f64 / 1e6, vt[0] * 1e3, vt[1] * 1e3, vt[2] * 1e3, up.0, up.1 as f64 / 1e6, vt[3] * 1e3), 0, (now() - t0) * 1000.0);
         }
         if let Some((px, w, h)) = frame {
+            self.new_frame = true;
             let bytes = unsafe { std::slice::from_raw_parts(px.as_ptr() as *const u8, px.len() * 4) };
             let tex = self.bindings.images[0];
             if self.tex_size != (w as u32, h as u32) {
@@ -783,21 +836,22 @@ impl App {
                 self.ctx.texture_update(tex, bytes);
             }
         }
-        if let Some(img) = &image {
-            self.sys_cursors.take_image(img);
-        }
+        self.sys_cursors.follow_density();
         if let (Some(img), Some(g)) = (&image, self.gpu.as_mut()) {
             g.set_texture(CURSOR_TEX, img.w, img.h, &img.px);
             self.cursor.size = (img.w, img.h);
             self.cursor.hot = img.hot;
             self.cursor.ready = true;
-        } else if let Some(img) = image {
+        } else if let Some(img) = &image {
             let bytes = unsafe { std::slice::from_raw_parts(img.px.as_ptr() as *const u8, img.px.len() * 4) };
             let tex = self.cursor.bindings.images[0];
             self.ctx.texture_resize(tex, img.w, img.h, Some(bytes));
             self.cursor.size = (img.w, img.h);
             self.cursor.hot = img.hot;
             self.cursor.ready = true;
+        }
+        if let Some(img) = image {
+            self.sys_cursors.take_image(img);
         }
         if fullscreen != self.fullscreen {
             self.fullscreen = fullscreen;
@@ -910,7 +964,7 @@ impl App {
         hitch("gpu render", 0, (now() - t0) * 1000.0);
         if !drawn {
             unsafe {
-                miniquad::gl::glBindFramebuffer(miniquad::gl::GL_FRAMEBUFFER, 0);
+                miniquad::gl::glBindFramebuffer(miniquad::gl::GL_FRAMEBUFFER, window::framebuffer());
                 miniquad::gl::glDisable(miniquad::gl::GL_SCISSOR_TEST);
                 miniquad::gl::glClearColor(0.0, 0.0, 0.0, 1.0);
                 miniquad::gl::glClear(miniquad::gl::GL_COLOR_BUFFER_BIT);
@@ -1013,6 +1067,10 @@ impl EventHandler for App {
     }
 
     fn draw(&mut self) {
+        // the GPU draws each picture anew; the software renderer's are
+        // shown again until the next one is ready
+        let new = self.gpu.is_some() || std::mem::take(&mut self.new_frame);
+        self.fps.count(new);
         if self.gpu.is_some() {
             self.draw_gpu();
             return;

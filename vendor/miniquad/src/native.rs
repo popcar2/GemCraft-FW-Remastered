@@ -13,6 +13,8 @@ pub(crate) struct NativeDisplayData {
     pub screen_height: i32,
     pub screen_position: (u32, u32),
     pub dpi_scale: f32,
+    /// gcfw-recomp patch: the OpenGL framebuffer that is shown in the window
+    pub framebuffer: u32,
     pub high_dpi: bool,
     pub quit_requested: bool,
     pub quit_ordered: bool,
@@ -49,6 +51,7 @@ impl NativeDisplayData {
             screen_height,
             screen_position: (0, 0),
             dpi_scale: 1.,
+            framebuffer: 0,
             high_dpi: false,
             quit_requested: false,
             quit_ordered: false,
@@ -76,6 +79,8 @@ pub(crate) enum Request {
     SetWindowPosition { new_x: u32, new_y: u32 },
     SetFullscreen(bool),
     SetFullscreenExclusive(bool),
+    #[cfg(target_os = "windows")]
+    SetSwapInterval(i32),
     ShowKeyboard(bool),
     SetImePosition { x: i32, y: i32 },
     SetImeEnabled(bool),

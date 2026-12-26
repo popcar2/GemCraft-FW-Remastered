@@ -155,6 +155,20 @@ pub mod window {
         d.dpi_scale
     }
 
+    /// gcfw-recomp patch: the OpenGL framebuffer that is shown in the window
+    /// (on Windows not always 0: see native/windows/flip.rs)
+    pub fn framebuffer() -> u32 {
+        native_display().lock().unwrap().framebuffer
+    }
+
+    /// gcfw-recomp patch: how many refreshes each picture is shown for at
+    /// least (0: pictures do not wait for the screen).
+    #[cfg(target_os = "windows")]
+    pub fn set_swap_interval(interval: i32) {
+        let d = native_display().lock().unwrap();
+        d.native_requests.send(native::Request::SetSwapInterval(interval)).unwrap();
+    }
+
     /// True when high_dpi was requested and actually running in a high-dpi scenario
     /// NOTE: [High DPI Rendering](../conf/index.html#high-dpi-rendering)
     pub fn high_dpi() -> bool {

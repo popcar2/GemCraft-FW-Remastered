@@ -62,15 +62,27 @@ fn next(last: Instant, now: Instant, period: Duration, vsync: bool) -> (Instant,
 pub struct Refreshes {
     at: f64,
     period: f64,
+    /// the run of drawings now measured: when it began, drawings so far,
+    /// and the average time between those of the run before (0: none)
+    run_at: f64,
+    run_n: u32,
+    run_before: f64,
 }
+
+/// Drawings in a run: enough for a driver's bursts to average out.
+const RUN: u32 = 8;
 
 impl Refreshes {
     pub fn new() -> Refreshes {
-        Refreshes { at: 0.0, period: 1.0 / 60.0 }
+        Refreshes { at: 0.0, period: 1.0 / 60.0, run_at: 0.0, run_n: 0, run_before: 0.0 }
     }
 
     /// A drawing began at `t` (seconds): the even time it stands for.
     pub fn next(&mut self, t: f64) -> f64 {
+        if let Some(p) = self.new_rate(t) {
+            (self.at, self.period) = (t, p);
+            return t;
+        }
         let off = t - (self.at + self.period);
         if off.abs() > 0.05 {
             // a pause (or the start): begin again
@@ -80,6 +92,23 @@ impl Refreshes {
         self.at += self.period + off * 0.1;
         self.period = (self.period + off * 0.005).clamp(0.0005, 0.05);
         self.at
+    }
+
+    /// The time between drawings when it has become another one (the frame
+    /// rate limit, vsync or the screen was changed): two runs in a row agree
+    /// on it, which a slow drawing or two do not make them do. Following a
+    /// new rate from the old one in small steps took up to ten seconds, and
+    /// movement jerked meanwhile as if drawn at the game's own 30 a second.
+    fn new_rate(&mut self, t: f64) -> Option<f64> {
+        self.run_n += 1;
+        if self.run_n < RUN {
+            return None;
+        }
+        let now = ((t - self.run_at) / RUN as f64).clamp(0.0005, 0.05);
+        let before = std::mem::replace(&mut self.run_before, now);
+        (self.run_at, self.run_n) = (t, 0);
+        let differ = |a: f64, b: f64, by: f64| (a - b).abs() > a.min(b) * by;
+        (!differ(now, before, 0.15) && differ(now, self.period, 0.25)).then_some(now)
     }
 }
 
@@ -151,23 +180,10 @@ mod sys {
 
 #[cfg(windows)]
 mod sys {
-    use std::ffi::c_void;
-
-    use crate::render::gpu::symbol;
-
+    /// (how pictures are shown there is miniquad's: see its flip.rs)
     pub fn swap_interval(n: i32) -> bool {
-        // the functions have these signatures in the WGL headers
-        unsafe {
-            let Some(address) = symbol(b"wglGetProcAddress\0") else { return false };
-            let address: unsafe extern "system" fn(*const u8) -> *mut c_void = std::mem::transmute(address);
-            let p = address(b"wglSwapIntervalEXT\0".as_ptr());
-            // failures are also reported as 1, 2, 3 and -1
-            if matches!(p as isize, -1..=3) {
-                return false;
-            }
-            let f: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(p);
-            f(n) != 0
-        }
+        miniquad::window::set_swap_interval(n);
+        true
     }
 }
 
@@ -205,6 +221,41 @@ mod tests {
         }
         // a pause does not have to be caught up
         assert_eq!(r.next(500.0), 500.0);
+    }
+
+    #[test]
+    fn follows_a_new_rate_at_once() {
+        // the frame rate limit moved about, and a window that was minimized
+        // (drawn thousands of times a second) back on the screen
+        let rates = [60.0, 30.0, 144.0, 30.0, 60.0, 240.0, 45.0, 2000.0, 60.0, 5000.0, 30.0];
+        let mut r = Refreshes::new();
+        let mut t = 100.0;
+        for hz in rates {
+            let mut last = 0.0;
+            for i in 0..200 {
+                // (with one slow drawing on the way)
+                t += 1.0 / hz + if i == 100 { 0.02 } else { 0.0 };
+                let at = r.next(t);
+                if (2 * RUN + RUN..100).contains(&i) && hz <= 2000.0 {
+                    assert!((at - last - 1.0 / hz).abs() < 0.0005 && (at - t).abs() < 0.002, "{hz} Hz, drawing {i}: step {}, off {}", at - last, at - t);
+                }
+                last = at;
+            }
+        }
+    }
+
+    #[test]
+    fn slow_drawings_are_not_a_new_rate() {
+        // 144 Hz with a 40 ms drawing every so often
+        let mut r = Refreshes::new();
+        let mut t = 100.0;
+        for i in 0..3000 {
+            t += if i % 37 == 0 { 0.040 } else { 1.0 / 144.0 };
+            r.next(t);
+            if i > 200 {
+                assert!((r.period - 1.0 / 144.0).abs() < 0.0025, "period {}", r.period);
+            }
+        }
     }
 
     #[test]

@@ -15,6 +15,7 @@
 pub mod build;
 pub mod gl;
 mod glextra;
+#[cfg(unix)]
 pub use glextra::symbol;
 
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};

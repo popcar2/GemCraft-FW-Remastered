@@ -419,6 +419,42 @@ fn only_a_tip(gv: Val) -> RF<bool> {
     Ok(call(tips, "indexOf", &[shown])?.numv() >= 0.0)
 }
 
+// ------------------------------------------------------------------ the fps meter
+
+/// What the game's fps meter ("Show fps meter", shown during battles)
+/// begins with.
+const GAME_METER: &str = "fpsAvg10: ";
+
+/// The game's meter counts the game's own steps, 30 a second however many
+/// frames are drawn between them. Show the frames drawn first, then the
+/// game's number (and its note that it lowered the quality).
+fn fps_meter() -> RF<()> {
+    let shown = crate::window::shown_fps();
+    if shown == 0 || get(class(GAME, "Prefs")?, "hcShowFps")? != Val::bool(true) {
+        return Ok(());
+    }
+    let core = get(class(GAME, "GV")?, "ingameCore")?;
+    if core.is_nullish() {
+        return Ok(());
+    }
+    let frame = get(core, "cnt.mcIngameFrame")?;
+    if frame.is_nullish() {
+        return Ok(());
+    }
+    let field = get(frame, "tfManaPoolLevel")?;
+    let old = crate::conv::to_rust_string(get(field, "text")?)?;
+    if let Some(game) = old.strip_prefix(GAME_METER) {
+        set(field, "text", text(&meter_text(shown, crate::render::gpu::active(), game)))?;
+    }
+    Ok(())
+}
+
+fn meter_text(shown: u32, gpu: bool, game: &str) -> String {
+    // drawing on the CPU is the fallback when the GPU cannot (short: the
+    // field has room for some 24 letters)
+    format!("{} {shown}, game {game}", if gpu { "fps" } else { "cpu" })
+}
+
 // ------------------------------------------------------------------ every frame
 
 /// After each game frame: add the section once the Options screen exists,
@@ -446,6 +482,7 @@ pub fn tick() {
     if settings::skip_hints() {
         check(skip_wait());
     }
+    check(fps_meter());
     let shown = p.mc.as_obj().is_some_and(|o| !disp(o).parent.is_null());
     if shown || s.open.is_some() {
         s.failed = !check(update(&p, shown));
