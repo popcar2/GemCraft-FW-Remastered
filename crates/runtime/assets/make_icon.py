@@ -1,70 +1,72 @@
 #!/usr/bin/env python3
-"""Draw icon.ico and icon.png: an ice crystal, made for this project (no part
-of the game's art is used).
+"""Regenerate icon.ico and icon.png from the game's own icon.
 
-    python3 -I make_icon.py
+    python3 -I make_icon.py "<game folder>/icons/gcfw-icon-128x128tr.png"
 
-Each size is drawn on its own so it stays readable at 16 px. Needs Pillow.
+The game's gem with a "+" badge in the top-right corner, so the recompiled
+build is told apart from the original. Each size is drawn on its own (the
+badge is not just scaled down) so it stays readable at 16 px. Needs Pillow.
 """
 import io
-import math
 import os
 import struct
+import sys
 
 from PIL import Image, ImageDraw
 
 SIZES = [16, 24, 32, 48, 64, 128]
-SS = 8  # supersampling
+SS = 8  # supersampling for the badge
 
 
-def draw(n):
+def badge(n):
+    """The "+" badge for an n x n icon, as an RGBA layer."""
     big = n * SS
-    im = Image.new("RGBA", (big, big), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
-    c = big / 2
+    layer = Image.new("RGBA", (big, big), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    arm = 0.46 * big  # whole width of the plus
+    thick = max(0.15 * big, 3 * SS)  # bar thickness
+    edge = max(0.045 * big, 1.0 * SS)  # dark outline
+    cx = big - arm / 2 - 0.02 * big
+    cy = arm / 2 + 0.02 * big
 
-    def ring(r):
-        return [(c + r * big * math.sin(math.radians(60 * i)), c - r * big * math.cos(math.radians(60 * i))) for i in range(6)]
+    def plus(half, t, fill):
+        d.rectangle([cx - half, cy - t / 2, cx + half, cy + t / 2], fill=fill)
+        d.rectangle([cx - t / 2, cy - half, cx + t / 2, cy + half], fill=fill)
 
-    d.polygon(ring(0.5), fill=(10, 24, 48, 255))
-    outer, inner = ring(0.455), ring(0.25)
-    # facets, lit from the upper left
-    shades = [(118, 196, 240), (62, 140, 208), (32, 92, 164), (42, 108, 180), (104, 186, 236), (188, 232, 252)]
-    for i in range(6):
-        j = (i + 1) % 6
-        d.polygon([outer[i], outer[j], inner[j], inner[i]], fill=shades[i] + (255,))
-    d.polygon(inner, fill=(150, 216, 248, 255))
-    # snowflake on the table facet
-    w = max(int(0.035 * big), SS)
-    white = (255, 255, 255, 255)
-    for i in range(6):
-        a = math.radians(60 * i)
-        tip = (c + 0.2 * big * math.sin(a), c - 0.2 * big * math.cos(a))
-        d.line([(c, c), tip], fill=white, width=w)
-        if n >= 32:
-            m = (c + 0.12 * big * math.sin(a), c - 0.12 * big * math.cos(a))
-            for s in (-45, 45):
-                b = a + math.radians(s)
-                d.line([m, (m[0] + 0.07 * big * math.sin(b), m[1] - 0.07 * big * math.cos(b))], fill=white, width=max(w * 2 // 3, SS))
-    return im.resize((n, n), Image.LANCZOS)
+    plus(arm / 2 + edge, thick + 2 * edge, (24, 16, 8, 255))
+    plus(arm / 2, thick, (255, 255, 255, 255))
+    return layer.resize((n, n), Image.LANCZOS)
+
+
+def icon(src, n):
+    gem = src.resize((n, n), Image.LANCZOS)
+    return Image.alpha_composite(gem, badge(n))
+
+
+def ico(images):
+    """An .ico holding every image as an embedded PNG (Vista and later)."""
+    pngs = []
+    for im in images:
+        b = io.BytesIO()
+        im.save(b, "PNG", optimize=True)
+        pngs.append(b.getvalue())
+    out = struct.pack("<HHH", 0, 1, len(images))
+    offset = 6 + 16 * len(images)
+    for im, data in zip(images, pngs):
+        w = im.width if im.width < 256 else 0
+        out += struct.pack("<BBBBHHII", w, w, 0, 0, 1, 32, len(data), offset)
+        offset += len(data)
+    return out + b"".join(pngs)
 
 
 def main():
+    src = Image.open(sys.argv[1]).convert("RGBA")
     here = os.path.dirname(os.path.abspath(__file__))
-    pngs = []
-    for n in SIZES:
-        b = io.BytesIO()
-        draw(n).save(b, "PNG")
-        pngs.append(b.getvalue())
-    head = struct.pack("<HHH", 0, 1, len(SIZES))
-    at = 6 + 16 * len(SIZES)
-    for n, p in zip(SIZES, pngs):
-        head += struct.pack("<BBBBHHII", n, n, 0, 0, 1, 32, len(p), at)
-        at += len(p)
+    images = [icon(src, n) for n in SIZES]
     with open(os.path.join(here, "icon.ico"), "wb") as f:
-        f.write(head + b"".join(pngs))
-    with open(os.path.join(here, "icon.png"), "wb") as f:
-        f.write(pngs[-1])
+        f.write(ico(images))
+    images[-1].save(os.path.join(here, "icon.png"), "PNG", optimize=True)
 
 
-main()
+if __name__ == "__main__":
+    main()

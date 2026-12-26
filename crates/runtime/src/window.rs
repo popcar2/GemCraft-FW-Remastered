@@ -1168,7 +1168,7 @@ pub fn run(o: WindowOptions, boot: Box<dyn FnOnce() -> Result<(), String> + Send
         fullscreen: o.fullscreen,
         window_resizable: true,
         platform: conf::Platform { swap_interval: Some(settings::vsync() as i32), linux_wm_class: WM_CLASS, windows_class: "ApolloRuntimeContentWindow", ..Default::default() },
-        icon: game_icon().or_else(own_icon).or(conf::Conf::default().icon),
+        icon: game_icon().or(conf::Conf::default().icon),
         ..Default::default()
     };
     let app_shared = shared.clone();
@@ -1178,43 +1178,10 @@ pub fn run(o: WindowOptions, boot: Box<dyn FnOnce() -> Result<(), String> + Send
     shared.stop_game()
 }
 
-/// The window and taskbar icon: the game's own, from the player's folder.
+/// The window and taskbar icon: the game's gem with a "+" badge
+/// (assets/icon.ico, made by assets/make_icon.py; build.rs also puts it in
+/// the Windows exe). Its 16, 32 and 64 px images, each stored as a PNG.
 fn game_icon() -> Option<conf::Icon> {
-    let (n, px) = crate::flash::air::icon()?;
-    Some(conf::Icon { small: shrink(&px, n, 16)?.try_into().ok()?, medium: shrink(&px, n, 32)?.try_into().ok()?, big: shrink(&px, n, 64)?.try_into().ok()? })
-}
-
-/// A square RGBA image of side `n` at side `to`, which divides it: each
-/// pixel the mean of those it covers (colours weighted by alpha).
-fn shrink(px: &[u8], n: usize, to: usize) -> Option<Vec<u8>> {
-    if n < to || n % to != 0 || px.len() != n * n * 4 {
-        return None;
-    }
-    let k = n / to;
-    let mut out = Vec::with_capacity(to * to * 4);
-    for y in 0..to {
-        for x in 0..to {
-            let mut sum = [0u32; 4];
-            for row in 0..k {
-                for p in px[((y * k + row) * n + x * k) * 4..].chunks_exact(4).take(k) {
-                    let a = p[3] as u32;
-                    for c in 0..3 {
-                        sum[c] += p[c] as u32 * a;
-                    }
-                    sum[3] += a;
-                }
-            }
-            let a = sum[3].max(1);
-            out.extend([(sum[0] / a) as u8, (sum[1] / a) as u8, (sum[2] / a) as u8, (sum[3] / (k * k) as u32) as u8]);
-        }
-    }
-    Some(out)
-}
-
-/// The remaster's own icon (assets/icon.ico, made by assets/make_icon.py;
-/// build.rs also puts it in the Windows exe), when the game's is not there.
-/// Its 16, 32 and 64 px images, each stored as a PNG.
-fn own_icon() -> Option<conf::Icon> {
     let ico: &[u8] = include_bytes!("../assets/icon.ico");
     let count = u16::from_le_bytes([*ico.get(4)?, *ico.get(5)?]) as usize;
     let image = |n: u32| -> Option<Vec<u8>> {
@@ -1361,10 +1328,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn icon_shrinks_by_alpha() {
-        // two opaque reds, two clear blues: red at half alpha
-        let px = [[200, 0, 0, 255], [0, 0, 200, 0], [0, 0, 200, 0], [200, 0, 0, 255]].concat();
-        assert_eq!(shrink(&px, 2, 1), Some(vec![200, 0, 0, 127]));
-        assert_eq!(shrink(&px, 2, 3), None);
+    fn embedded_icon_decodes() {
+        assert!(game_icon().is_some());
     }
 }

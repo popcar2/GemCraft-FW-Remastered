@@ -31,21 +31,6 @@ fn game_dir() -> Option<PathBuf> {
     GAME_DIR.get().cloned()
 }
 
-/// The game's own icon, from the player's game folder: the largest PNG of
-/// application.xml's `<icon>` as (side, straight RGBA), if it is there.
-pub fn icon() -> Option<(usize, Vec<u8>)> {
-    let dir = game_dir()?;
-    let xml = std::fs::read_to_string(dir.join("META-INF/AIR/application.xml")).ok()?;
-    let list = xml.split_once("<icon>")?.1.split_once("</icon>")?.0;
-    let files = list.split("<image").skip(1).filter_map(|t| Some(t.split_once('>')?.1.split_once("</")?.0.trim()));
-    files
-        .filter_map(|f| {
-            let (w, h, px) = crate::render::png::decode(&std::fs::read(dir.join(f)).ok()?)?;
-            (w == h).then_some((w as usize, px))
-        })
-        .max_by_key(|(n, _)| *n)
-}
-
 /// The AIR application id (`<id>` in META-INF/AIR/application.xml), which
 /// names AIR's storage folder.
 pub fn app_id() -> &'static str {
