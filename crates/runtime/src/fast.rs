@@ -5,7 +5,9 @@
 //! the same boxing of results), but reads the fields straight from the
 //! object. Before it changes anything it checks that the object and its
 //! arrays are what it expects; when they are not, the translated method
-//! runs instead, so unusual cases behave as they always did.
+//! runs instead, so unusual cases behave as they always did. In a changed
+//! game (a mod) the ones whose methods were changed are not used at all
+//! (see `copies` and fingerprint.rs).
 //!
 //! GCFW_NO_FAST=1: use the translated methods only.
 //! GCFW_FAST_ONLY=K,K: only those of them (their places in ENTRIES).
@@ -52,6 +54,63 @@ fn orig(k: usize) -> CompiledFn {
     *ORIG[k].get().expect("no translated method")
 }
 
+/// The game's methods that entry `k` copies, itself included, or relies on:
+/// it is used only when all are the ones it was made from.
+fn copies(k: usize) -> &'static [&'static str] {
+    const G: &str = "com.giab.common.data:ENumber/g";
+    const ARMS: &str = "com.giab.games.gcfw.entity:Monster/adjustArmFrames";
+    match k {
+        RENDER_MONSTERS => &["com.giab.games.gcfw.ingame:IngameRenderer/renderMonsters"],
+        RENDER_HEALTH_BARS => &["com.giab.games.gcfw.ingame:IngameRenderer2/renderHealthBars", G],
+        FIND_TARGET => &["com.giab.games.gcfw.entity:Tower/tryToFindCreatureTarget", G],
+        ADJUST_ARMS => &[ARMS],
+        ENUMBER_G => &[G],
+        BASE64_DECODE => &["com.giab.common.utils:StringToolbox/base64DecodeByteArray"],
+        ENTER_FRAME => &[
+            "com.giab.games.gcfw.entity:Monster/doEnterFrame",
+            // (the loop over the monsters)
+            "com.giab.games.gcfw.ingame:IngameCore/private:doEnterFrameGeneral",
+            ARMS,
+            G,
+            "com.giab.common.data:ENumber/s",
+            "com.giab.games.gcfw.entity:Monster/getNextPatrolSector",
+            "com.giab.games.gcfw.ingame:IngameCalculator/getNextSector",
+            "com.giab.games.gcfw.entity:Monster/adjustBodyRotationToNextSector",
+            "com.giab.games.gcfw.entity:Monster/adjustBodyRotationAfterTurning",
+            "com.giab.games.gcfw.entity:Monster/adjustHeadArmPositions",
+            "com.giab.games.gcfw.entity:Monster/adjustSpeedCosSin",
+            // (what happens at the orb: World::banished_quietly foresees it)
+            "com.giab.games.gcfw.ingame:IngameController/monsterReachesTargetNode",
+            "com.giab.games.gcfw.ingame:IngameController/monsterAttacksOrb",
+            "com.giab.games.gcfw.ingame:IngameCore/getMana",
+        ],
+        _ => &[],
+    }
+}
+
+/// The fingerprints of the methods the entries were made from.
+/// (GCFW_FAST_PRINTS=1 prints those of the game that is run.)
+const MADE_FROM: &[(&str, u64)] = &[
+    ("com.giab.common.data:ENumber/g", 0x60adb9a5e888db1b),
+    ("com.giab.common.data:ENumber/s", 0x11d13c369e53a1a2),
+    ("com.giab.common.utils:StringToolbox/base64DecodeByteArray", 0x39297abb4fa63891),
+    ("com.giab.games.gcfw.entity:Monster/adjustArmFrames", 0xa87c0ecf03e4984a),
+    ("com.giab.games.gcfw.entity:Monster/adjustBodyRotationAfterTurning", 0x8469184523fba9c3),
+    ("com.giab.games.gcfw.entity:Monster/adjustBodyRotationToNextSector", 0x05a5fc0f622c6de3),
+    ("com.giab.games.gcfw.entity:Monster/adjustHeadArmPositions", 0x097f8aeff821738a),
+    ("com.giab.games.gcfw.entity:Monster/adjustSpeedCosSin", 0xcd9f6d17684a9b8d),
+    ("com.giab.games.gcfw.entity:Monster/doEnterFrame", 0xf18adb687632e3b0),
+    ("com.giab.games.gcfw.entity:Monster/getNextPatrolSector", 0xe9378edf09793f80),
+    ("com.giab.games.gcfw.entity:Tower/tryToFindCreatureTarget", 0x9b41d8a6858dcb86),
+    ("com.giab.games.gcfw.ingame:IngameCalculator/getNextSector", 0xace6303be080803c),
+    ("com.giab.games.gcfw.ingame:IngameController/monsterAttacksOrb", 0x0ba2a6c12733c310),
+    ("com.giab.games.gcfw.ingame:IngameController/monsterReachesTargetNode", 0x640b99dceeff8868),
+    ("com.giab.games.gcfw.ingame:IngameCore/getMana", 0xdcc4ad609f44e1f2),
+    ("com.giab.games.gcfw.ingame:IngameCore/private:doEnterFrameGeneral", 0x9056a2bcf5ebb733),
+    ("com.giab.games.gcfw.ingame:IngameRenderer/renderMonsters", 0x233e316ac966eefc),
+    ("com.giab.games.gcfw.ingame:IngameRenderer2/renderHealthBars", 0x31d5f4aa751770cc),
+];
+
 /// The replacements for methods of `abc`, by method index; `code` holds the
 /// translated methods.
 pub fn overrides(abc: &AbcFile, code: &[Option<CompiledFn>]) -> Vec<Option<CompiledFn>> {
@@ -60,28 +119,31 @@ pub fn overrides(abc: &AbcFile, code: &[Option<CompiledFn>]) -> Vec<Option<Compi
         return out;
     }
     let only: Option<Vec<usize>> = std::env::var("GCFW_FAST_ONLY").ok().map(|v| v.split(',').filter_map(|k| k.parse().ok()).collect());
+    let prints = crate::fingerprint::Fingerprints::new(abc);
+    let print = |name: &str| prints.find(name).and_then(|m| prints.of(m));
+    if crate::log::env_flag!("GCFW_FAST_PRINTS") {
+        let mut names: Vec<&str> = (0..N).flat_map(copies).copied().collect();
+        names.sort_unstable();
+        names.dedup();
+        for name in names {
+            eprintln!("    (\"{name}\", {:#018x}),", print(name).unwrap_or(0));
+        }
+    }
+    let changed: Vec<&str> = MADE_FROM.iter().filter(|(name, made_from)| print(name) != Some(*made_from)).map(|(name, _)| *name).collect();
+    for name in &changed {
+        eprintln!("[fast] this game's {name} is not the one known: it runs as translated");
+    }
     for (k, e) in ENTRIES.iter().enumerate() {
-        if only.as_ref().is_some_and(|o| !o.contains(&k)) {
+        if only.as_ref().is_some_and(|o| !o.contains(&k)) || copies(k).iter().any(|name| changed.contains(name)) {
             continue;
         }
-        let found: Vec<usize> = abc
-            .methods
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| abc.constant_pool.strings.get((m.name.0 as usize).wrapping_sub(1)).is_some_and(|s| &s[..] == e.name.as_bytes()))
-            .map(|(i, _)| i)
-            .collect();
         // exactly one method of that name, with code
-        let mi = match found[..] {
-            [mi] if code.get(mi).copied().flatten().is_some() => mi,
-            _ => {
-                if crate::log::env_flag!("GCFW_FAST_WHY") {
-                    eprintln!("[fast] no single method {}", e.name);
-                }
-                continue;
+        let Some((mi, f)) = prints.find(e.name).and_then(|mi| Some((mi, code.get(mi).copied().flatten()?))) else {
+            if crate::log::env_flag!("GCFW_FAST_WHY") {
+                eprintln!("[fast] no single method {}", e.name);
             }
+            continue;
         };
-        let Some(f) = code[mi] else { continue };
         let _ = ORIG[k].set(f);
         out[mi] = Some(e.fast);
     }
@@ -614,7 +676,7 @@ fn gv(name: &str) -> RF<Val> {
 
 #[cfg(test)]
 mod tests {
-    use super::{base64_bytes, cos, sin, sin_cos};
+    use super::{base64_bytes, copies, cos, sin, sin_cos, ENTRIES, MADE_FROM};
 
     #[test]
     fn sin_cos_is_sin_and_cos() {
@@ -643,5 +705,17 @@ mod tests {
         assert_eq!(of("+/+/"), [0xFB, 0xFF, 0xBF]);
         // cut short: the rest comes from the group before
         assert_eq!(of("TWFuTQ"), of("TWFuTQFu"));
+    }
+
+    /// Every method an entry copies has a fingerprint, and each entry names
+    /// itself among them.
+    #[test]
+    fn copies_are_known() {
+        for (k, e) in ENTRIES.iter().enumerate() {
+            assert!(copies(k).contains(&e.name), "{}", e.name);
+            for name in copies(k) {
+                assert!(MADE_FROM.iter().any(|(n, _)| n == name), "{name}");
+            }
+        }
     }
 }

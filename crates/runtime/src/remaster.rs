@@ -532,7 +532,7 @@ fn update(p: &Parts, shown: bool) -> RF<()> {
     } else if lit(p.trees)? {
         show_info(p, "Draws the battlefield's trees at the screen's full resolution.\n\nWhen off, trees are drawn at the game's own resolution and enlarged like the ground around them, so the whole battlefield has the same look.\n\nTakes effect at the next battle")?;
     } else if lit(p.hints)? {
-        show_info(p, "Loads levels as fast as possible instead of waiting the obligatory 2 second timer for viewing a loading hint.\nStill waits when the loading screen has something important to say.")?;
+        show_info(p, "Loads levels as fast as possible instead of waiting the obligatory 2 second timer for viewing a loading hint.\n\nStill waits when the loading screen has something important to say.")?;
     } else if lit(p.fullscreen.panel)? {
         show_info(p, "Change the default fullscreen type when turning on fullscreen.")?;
     }

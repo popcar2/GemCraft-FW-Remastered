@@ -19,7 +19,7 @@ use super::*;
 use crate::native_any;
 use crate::render::filters::Filter;
 use crate::render::raster::IRect;
-use crate::render::work::{self, Band, Input, Plane, Source};
+use crate::render::work::{self, Band, Input, Mark, Plane, Source};
 use crate::swfdata::{lib, BitmapSrc, Char};
 
 pub struct BmpData {
@@ -309,7 +309,7 @@ fn fill_px(b: &mut BmpData, x0: i32, y0: i32, x1: i32, y1: i32, c: u32) {
     if b.waits() || x0 >= x1 || y0 >= y1 {
         return;
     }
-    if fill_async(b, x0, y0, x1, y1, c) {
+    if fill_async(b, x0, y0, x1, y1, c, false) {
         return;
     }
     if b.hi.is_some() {
@@ -373,10 +373,11 @@ fn copy_plane(src: &mut Plane, size: (u32, u32)) -> Plane {
 }
 
 /// fill_px for a bitmap with tasks at work on it: the fill joins them, or
-/// starts on new pixels when it covers everything.
-fn fill_async(b: &mut BmpData, x0: i32, y0: i32, x1: i32, y1: i32, c: u32) -> bool {
+/// starts on new pixels when it covers everything. `always`: also when no
+/// task is at work on it.
+fn fill_async(b: &mut BmpData, x0: i32, y0: i32, x1: i32, y1: i32, c: u32, always: bool) -> bool {
     let busy_hi = b.hi.as_deref_mut().is_some_and(|h| h.px.busy());
-    if !busy_hi && !b.px.busy() {
+    if !always && !busy_hi && !b.px.busy() {
         return false;
     }
     flush_hi();
@@ -387,13 +388,14 @@ fn fill_async(b: &mut BmpData, x0: i32, y0: i32, x1: i32, y1: i32, c: u32) -> bo
             return;
         }
         if (i0, j0, i1, j1) == (0, 0, w as i32, h as i32) {
-            p.renew();
+            return work::clear(p, (w, h), c, urgent);
         }
         let op = move |to: &mut Band, _: &[Source]| (j0.max(to.y0)..j1.min(to.y1)).for_each(|j| to.row(j, i0, i1).fill(c));
-        work::rows(p, (w, h), &mut [], (i1 - i0) as usize * (j1 - j0) as usize, urgent, Box::new(op));
+        let mark = Mark { id: [c, i0 as u32, j0 as u32, i1 as u32, j1 as u32].iter().fold(4, |h, &v| work::mix(h, v as u64)), y0: j0, y1: j1 };
+        work::rows_marked(p, (w, h), &mut [], (i1 - i0) as usize * (j1 - j0) as usize, urgent, Some(mark), Box::new(op));
     };
     b.clear_lo = None;
-    if b.px.busy() {
+    if always || b.px.busy() {
         fill(&mut b.px, (w, h), (x0, y0, x1, y1), true);
     } else {
         let px = &mut b.px[..];
@@ -560,7 +562,76 @@ struct HiQueue {
 
 thread_local! {
     static HIQ: std::cell::RefCell<HiQueue> = Default::default();
+    /// is there work in HIQ or SET?
     static HIQ_ANY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Pixels set one by one whose part of the copy is still to be made.
+    static SET: std::cell::RefCell<SetPixels> = const { std::cell::RefCell::new(SetPixels { of: std::ptr::null_mut(), rects: Vec::new() }) };
+}
+
+/// The game makes some battlefields' ground pixel by pixel (getPixel32 and
+/// setPixel32 over all of it): the copy is made from the pixels when the
+/// loop is done with them, not again for each one.
+struct SetPixels {
+    of: *mut BmpData,
+    /// what was set (x0, y0, x1, y1): pixels side by side, in the order they
+    /// are set, are joined into lines and the lines into rectangles, so that
+    /// nothing in between counts as set
+    rects: Vec<(i32, i32, i32, i32)>,
+}
+
+/// `r` and `s` as one, if `s` continues `r`.
+fn join(r: (i32, i32, i32, i32), s: (i32, i32, i32, i32)) -> Option<(i32, i32, i32, i32)> {
+    let right = (r.1, r.3) == (s.1, s.3) && r.2 == s.0;
+    let below = (r.0, r.2) == (s.0, s.2) && r.3 == s.1;
+    (right || below).then_some((r.0, r.1, s.2, s.3))
+}
+
+impl SetPixels {
+    fn add(&mut self, x: i32, y: i32) {
+        let p = (x, y, x + 1, y + 1);
+        let n = self.rects.len();
+        let Some(&last) = self.rects.last() else { return self.rects.push(p) };
+        if (last.0..last.2).contains(&x) && (last.1..last.3).contains(&y) {
+            return;
+        }
+        // a rectangle grows by whole lines only: the pixel starts the next
+        if (last.2 - last.0 == 1 || last.3 - last.1 == 1) && join(last, p).is_some() {
+            // (a line that has its full length joins the rectangle first)
+            self.rects[n - 1] = join(last, p).unwrap();
+            return;
+        }
+        self.settle();
+        self.rects.push(p);
+    }
+
+    /// Join the last line to the rectangle before it.
+    fn settle(&mut self) {
+        if let [.., a, b] = self.rects[..] {
+            if let Some(r) = join(a, b) {
+                self.rects.pop();
+                *self.rects.last_mut().unwrap() = r;
+            }
+        }
+    }
+}
+
+/// The copy's part of the pixels set so far.
+#[inline(never)]
+fn flush_set() {
+    let (of, mut rects) = SET.with(|s| {
+        let mut s = s.borrow_mut();
+        s.settle();
+        (std::mem::replace(&mut s.of, std::ptr::null_mut()), std::mem::take(&mut s.rects))
+    });
+    if of.is_null() {
+        return;
+    }
+    // (a bitmap runs flush_hi() before it goes away)
+    let b = unsafe { &mut *of };
+    for (x0, y0, x1, y1) in rects.drain(..) {
+        b.resync(x0, y0, x1, y1);
+    }
+    SET.with(|s| s.borrow_mut().rects = rects);
 }
 
 /// Rows per band of deferred work.
@@ -577,6 +648,15 @@ pub fn flush_hi() {
 #[inline(never)]
 fn flush_hi_now() {
     HIQ_ANY.with(|a| a.set(false));
+    flush_queue();
+    flush_set();
+}
+
+/// Run the queue, for a reader of the logical pixels alone.
+fn flush_queue() {
+    if HIQ.with(|q| q.borrow().ops.is_empty()) {
+        return;
+    }
     let q = HIQ.with(|q| std::mem::take(&mut *q.borrow_mut()));
     let mut items = Vec::new();
     for (k, (_, raw)) in q.dsts.iter().enumerate() {
@@ -680,7 +760,7 @@ fn hi_order(dst: *const BmpData, src: Option<*const BmpData>) {
     }
     let clash = HIQ.with(|q| {
         let q = q.borrow();
-        q.srcs.contains(&dst) || src.is_some_and(|s| q.dsts.iter().any(|d| d.0 .0 == s))
+        !SET.with(|s| s.borrow().of).is_null() || q.srcs.contains(&dst) || src.is_some_and(|s| q.dsts.iter().any(|d| d.0 .0 == s))
     });
     if clash {
         flush_hi_now();
@@ -750,11 +830,12 @@ fn hi_added(bytes: usize) {
 }
 
 /// Whether a collection is due for the pixels' sake: a quarter of the
-/// copies' budget made since the last one, or the budget nearly full.
+/// copies' smallest budget made since the last one (a larger one is for
+/// copies in use, not for more dead ones), or the budget nearly full.
 pub fn hi_pressure() -> bool {
     use std::sync::atomic::Ordering::Relaxed;
     let (since, used, budget) = (PX_SINCE_GC.load(Relaxed), HI_BYTES.load(Relaxed), hi_budget());
-    since >= budget / 4 || (since >= 16 << 20 && used + budget / 8 > budget)
+    since >= budget.min(HI_BUDGET << 20) / 4 || (since >= 16 << 20 && used + budget / 8 > budget)
 }
 
 /// A collection ran.
@@ -769,11 +850,26 @@ pub fn hi_collected() {
     PX_SINCE_GC.store(0, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Memory all copies may hold: GCFW_HI_BUDGET_MB, else 2560 MiB (a battle
-/// at 4K holds about 1800).
+/// Memory all copies may hold, in MiB, at least.
+const HI_BUDGET: usize = 2560;
+
+/// Memory all copies may hold: GCFW_HI_BUDGET_MB, else HI_BUDGET, and more
+/// for a larger screen (see budget_for).
 fn hi_budget() -> usize {
-    static B: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *B.get_or_init(|| std::env::var("GCFW_HI_BUDGET_MB").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(2560) << 20)
+    static B: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    static RAM: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    let forced = *B.get_or_init(|| std::env::var("GCFW_HI_BUDGET_MB").ok().and_then(|v| v.parse::<usize>().ok()));
+    forced.unwrap_or_else(|| budget_for(crate::render::backing_scale(), *RAM.get_or_init(crate::screen::memory_mb))) << 20
+}
+
+/// The budget in MiB for copies at `scale` on a computer with `ram` MiB of
+/// memory: above about 3300x1860 it grows as the copies do (a battle holds
+/// about 1800 at 3840x2160; without room for its last copies the
+/// battlefield and the texts drawn into bitmaps are coarse), up to a
+/// quarter of the memory.
+fn budget_for(scale: f64, ram: Option<usize>) -> usize {
+    let grown = 3456.0 * (scale / (3840.0 / 1920.0)).powi(2);
+    (grown as usize).min(ram.unwrap_or(0) / 4).max(HI_BUDGET)
 }
 /// largest copy, in pixels
 const HI_MAX_PX: u64 = 1 << 24;
@@ -979,6 +1075,11 @@ impl BmpData {
         &self.px
     }
 
+    /// The fingerprints of the logical pixels' strips (work::STRIP), if known.
+    pub fn strips(&self) -> Option<&[u64]> {
+        self.px.strips()
+    }
+
     /// After a change the high-resolution copy does not know about: the
     /// copy is dropped.
     pub fn touch(&mut self) {
@@ -1095,7 +1196,13 @@ impl BmpData {
         let kept = lazy_verify().then(|| (self.px.clone(), self.hi.as_ref().map(|h| h.px.clone())));
         let me = self as *mut BmpData;
         let me = || unsafe { &mut *me };
-        fill_px(me(), 0, 0, self.w as i32, self.h as i32, log.fill);
+        let (w, h) = (self.w as i32, self.h as i32);
+        // a large bitmap that was only cleared so far is about to be drawn
+        // into: the drawings are tasks too (see draw)
+        let later = log.ops.is_empty() && work::enabled() && w as i64 * h as i64 >= ASYNC_MIN && !lazy_verify();
+        if !(later && fill_async(me(), 0, 0, w, h, log.fill, true)) {
+            fill_px(me(), 0, 0, w, h, log.fill);
+        }
         for op in &log.ops {
             match *op {
                 LogOp::Fill { x0, y0, x1, y1, c } => fill_px(me(), x0, y0, x1, y1, c),
@@ -1144,7 +1251,10 @@ impl BmpData {
             let plan = Plan::new((self.w, self.h), (hi.sx, hi.sy), (i0, i1), (j0, j1));
             let (l0, l1) = plan.rows();
             let (l0, l1) = (l0 as i32, l1 as i32 + 1);
-            if work::enabled() && (hi.px.busy() || self.px.busy()) {
+            // much of a large bitmap (an info panel's copy, as it is first
+            // drawn into) is not waited for either: what follows are tasks
+            let large = lw as i64 * self.h as i64 >= ASYNC_MIN && (i1 - i0) as i64 * (j1 - j0) as i64 >= ASYNC_MIN;
+            if work::enabled() && (large || hi.px.busy() || self.px.busy()) {
                 if (i0, j0, i1, j1) == (0, 0, hi.w as i32, hi.h as i32) {
                     hi.px.renew();
                 }
@@ -1488,11 +1598,51 @@ pub fn bmp(v: Val) -> RF<&'static mut BmpData> {
 /// bmp() for reading only.
 fn bmp_r(v: Val) -> RF<&'static mut BmpData> {
     // (a good moment: the game goes on with something else)
-    work::flush();
+    work::flush_some();
     flush_hi();
     let b = bmp_q(v)?;
     b.materialize();
     Ok(b)
+}
+
+/// bmp_r() for the logical pixels alone: the copy may not have the pixels
+/// set last (SET).
+fn bmp_lo(v: Val) -> RF<&'static mut BmpData> {
+    work::flush_some();
+    if HIQ_ANY.with(|a| a.get()) {
+        flush_queue();
+    }
+    let b = bmp_q(v)?;
+    b.materialize();
+    Ok(b)
+}
+
+/// Set one pixel (premultiplied).
+fn set_pixel(b: &mut BmpData, x: i32, y: i32, c: u32) {
+    if x < 0 || y < 0 || x >= b.w as i32 || y >= b.h as i32 {
+        return;
+    }
+    b.put(x, y, c);
+    if b.hi.is_none() {
+        flush_hi();
+        b.touch_rect(x, y, x + 1, y + 1);
+        return;
+    }
+    let me = b as *mut BmpData;
+    if SET.with(|s| !s.borrow().of.is_null() && s.borrow().of != me) {
+        flush_set();
+    }
+    SET.with(|s| {
+        let mut s = s.borrow_mut();
+        s.of = me;
+        s.add(x, y);
+    });
+    HIQ_ANY.with(|a| a.set(true));
+    // as touch_rect()
+    b.log = None;
+    b.version = crate::render::next_version();
+    b.dirty_lo(x, y, x + 1, y + 1);
+    b.changed(x, y, x + 1, y + 1);
 }
 
 /// bmp() without running the queued copy work.
@@ -1722,12 +1872,12 @@ pub(crate) fn set_pixel32(t: Val, a: &[Val]) -> R {
         q.touch_kept(x, y, x + 1, y + 1);
         return Ok(Val::UNDEF);
     }
-    let b = bmp(t)?;
+    let b = bmp_lo(t)?;
+    b.will_change();
     if !b.transparent {
         c |= 0xFF00_0000;
     }
-    b.put(x, y, premul(c));
-    b.touch_rect(x, y, x + 1, y + 1);
+    set_pixel(b, x, y, premul(c));
     Ok(Val::UNDEF)
 }
 
@@ -2495,7 +2645,9 @@ fn draw_async(dst: &mut Plane, size: (u32, u32), (d, reads): (crate::render::Dra
     };
     let mut planes: Vec<Input> = reads.iter().map(one).collect();
     let cost = d.cost;
-    work::rows(dst, size, &mut planes, cost, !hires, Box::new(move |to, from| {
+    let sizes: smallvec::SmallVec<[(u32, u32); 4]> = planes.iter().map(|p| p.1).collect();
+    let mark = d.mark(&sizes).map(|m| if opaque { Mark { id: work::mix(m.id, 1), y0: 0, y1: size.1 as i32 } } else { m });
+    work::rows_marked(dst, size, &mut planes, cost, !hires, mark, Box::new(move |to, from| {
         d.run(to, from);
         if opaque {
             to.px.iter_mut().for_each(|p| *p |= 0xFF00_0000);
@@ -2606,9 +2758,15 @@ fn draw(t: Val, a: &[Val]) -> R {
     let t0 = trace.then(std::time::Instant::now);
     dst.materialize();
     dst.will_change();
+    let crisp = crate::render::gains_resolution(source);
+    // trees, unless the player wants them sharper (Remaster Options): the
+    // copy is made from the logical pixels, enlarged as the ground they
+    // are drawn onto is, so the battlefield has one look (none is made for
+    // them: each of a tree's many drawings and filters would redo it)
+    let soft = crisp && !crate::settings::sharp_trees() && is_tree(source);
     // a copy this drawing brings is made from the pixels before it (made
     // after, it would hold the drawing twice: antialiased edges doubled)
-    if dst.hi.is_none() && crate::render::gains_resolution(source) {
+    if dst.hi.is_none() && crisp && !soft {
         dst.want_hi();
     }
     // a drawing turned without stretching: remember what and how far
@@ -2650,11 +2808,6 @@ fn draw(t: Val, a: &[Val]) -> R {
     }
     // vectors and text, or a bitmap with a copy of its own, are drawn into
     // this bitmap's copy at full resolution
-    let crisp = crate::render::gains_resolution(source);
-    // trees, unless the player wants them sharper (Remaster Options): the
-    // copy is made from the logical pixels, enlarged as the ground they
-    // are drawn onto is, so the battlefield has one look
-    let soft = crisp && !crate::settings::sharp_trees() && is_tree(source);
     if crate::log::env_flag!("GCFW_TRACE_HI") && crisp && dst.hi.is_none() {
         let what = source.as_obj().map(|o| o.class().full_name.to_string()).unwrap_or_default();
         eprintln!("[hi] draw {what} into {}x{} at {:?}", w, h, (matrix.a, matrix.d, matrix.tx, matrix.ty));
@@ -2672,7 +2825,7 @@ fn draw(t: Val, a: &[Val]) -> R {
             let y1 = ((b.y1 + REACH).ceil() as i32).min(clip.y1);
             dst.touch_rect(x0, y0, x1, y1);
         }
-    } else if dst.hi.is_some() || (crisp && dst.want_hi()) {
+    } else if dst.hi.is_some() || (crisp && !soft && dst.want_hi()) {
         // where it can have drawn: the GPU is sent that part again (blood
         // splatted onto the ground at every kill sent the whole copy)
         let reach = drawn_reach(source, &matrix).map(|r| {
@@ -2924,11 +3077,20 @@ struct FilterJob {
 }
 
 impl FilterJob {
+    /// What it does (see work::Mark).
+    fn id(&self) -> u64 {
+        let (f, t, l) = (self.from, self.to, self.layer);
+        let ints = [f.0, f.1, f.2, f.3, t.0, t.1, l.0, l.1, l.2, l.3, self.logical.0 as i32, self.logical.1 as i32, self.opaque as i32];
+        let floats = [self.scale.0, self.scale.1, self.src_scale.0, self.src_scale.1];
+        let h = ints.iter().fold(self.f.print(), |h, &v| work::mix(h, v as u32 as u64));
+        floats.iter().fold(h, |h, v| work::mix(h, v.to_bits()))
+    }
+
     /// Run it on `dst`, `later` as a task. `src`: None for `dst` itself.
     fn start(self, dst: &mut Plane, size: (u32, u32), src: Option<Input>, later: bool, urgent: bool) {
         let mut reads: smallvec::SmallVec<[Input; 1]> = src.into_iter().collect();
         if later {
-            work::whole(dst, size, &mut reads, urgent, move |to, from| self.run(to, from));
+            work::whole(dst, size, &mut reads, urgent, Some(self.id()), move |to, from| self.run(to, from));
         } else {
             work::now(dst, size, &reads, |to, from| self.run(to, from));
         }
@@ -2966,6 +3128,9 @@ impl FilterJob {
                     }
                 });
             }
+        }
+        if work::cancelled() {
+            return;
         }
         crate::render::filters::apply(&f, &mut layer, w as usize, h as usize);
         // the layer's part inside the plane
@@ -3012,22 +3177,22 @@ pub fn install(c: &mut Classes) {
     });
     method(b, "getPixel", |t, a| {
         let (x, y) = (arg_int(a, 0, 0)?, arg_int(a, 1, 0)?);
-        Ok(Val::uint(bmp(t)?.get(x, y).map(|c| unmul(c) & 0xFF_FFFF).unwrap_or(0)))
+        Ok(Val::uint(bmp_lo(t)?.get(x, y).map(|c| unmul(c) & 0xFF_FFFF).unwrap_or(0)))
     });
     method(b, "getPixel32", |t, a| {
         let (x, y) = (arg_int(a, 0, 0)?, arg_int(a, 1, 0)?);
-        let b = bmp(t)?;
+        let b = bmp_lo(t)?;
         let tr = b.transparent;
         Ok(Val::uint(b.get(x, y).map(|c| if tr { unmul(c) } else { c | 0xFF00_0000 }).unwrap_or(0)))
     });
     method(b, "setPixel", |t, a| {
         let (x, y) = (arg_int(a, 0, 0)?, arg_int(a, 1, 0)?);
         let c = color_arg(a, 2)? & 0xFF_FFFF;
-        let b = bmp(t)?;
+        let b = bmp_lo(t)?;
+        b.will_change();
         if let Some(old) = b.get(x, y) {
             let alpha = unmul(old) & 0xFF00_0000;
-            b.put(x, y, premul(alpha | c));
-            b.touch_rect(x, y, x + 1, y + 1);
+            set_pixel(b, x, y, premul(alpha | c));
         }
         Ok(Val::UNDEF)
     });
@@ -3214,6 +3379,37 @@ pub fn install(c: &mut Classes) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copies_budget_follows_screen_and_memory() {
+        let k = |w: f64| w / 1920.0;
+        assert_eq!(budget_for(k(1920.0), Some(32768)), 2560);
+        assert_eq!(budget_for(k(2560.0), Some(32768)), 2560);
+        assert_eq!(budget_for(k(3840.0), Some(32768)), 3456);
+        assert_eq!(budget_for(k(5120.0), Some(32768)), 6144);
+        assert_eq!(budget_for(k(3840.0), Some(12288)), 3072);
+        // never less than that, whatever the memory
+        assert_eq!(budget_for(k(3840.0), Some(4096)), 2560);
+        assert_eq!(budget_for(k(3840.0), None), 2560);
+    }
+
+    #[test]
+    fn set_pixels_join() {
+        let mut s = SetPixels { of: std::ptr::null_mut(), rects: Vec::new() };
+        // column by column, then row by row
+        (3..9).for_each(|x| (2..7).for_each(|y| s.add(x, y)));
+        s.settle();
+        assert_eq!(s.rects, [(3, 2, 9, 7)]);
+        s.rects.clear();
+        (2..7).for_each(|y| (3..9).for_each(|x| s.add(x, y)));
+        s.settle();
+        assert_eq!(s.rects, [(3, 2, 9, 7)]);
+        // corners stay apart
+        s.rects.clear();
+        [(0, 0), (9, 0), (9, 9), (0, 9), (0, 9)].iter().for_each(|&(x, y)| s.add(x, y));
+        s.settle();
+        assert_eq!(s.rects, [(0, 0, 1, 1), (9, 0, 10, 1), (9, 9, 10, 10), (0, 9, 1, 10)]);
+    }
 
     #[test]
     fn premultiply_round_trip() {

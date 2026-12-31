@@ -356,6 +356,29 @@ pub mod window {
         }
     }
 
+    /// gcfw-recomp patch: maximize the window, or give it back the size it
+    /// had before (Windows and X11).
+    pub fn set_maximized(maximized: bool) {
+        let d = native_display().lock().unwrap();
+        #[cfg(target_os = "android")]
+        {
+            (d.native_requests)(native::Request::SetMaximized(maximized));
+        }
+
+        #[cfg(not(target_os = "android"))]
+        {
+            d.native_requests
+                .send(native::Request::SetMaximized(maximized))
+                .unwrap();
+        }
+    }
+
+    /// gcfw-recomp patch: is the window maximized? (Windows and X11; false
+    /// while it is fullscreen on Windows.)
+    pub fn is_maximized() -> bool {
+        native_display().lock().unwrap().maximized
+    }
+
     /// gcfw-recomp patch: which kind of fullscreen `set_fullscreen` gives:
     /// one that has the screen to itself, or (the default) a window without
     /// borders over the whole screen. A window that is fullscreen changes

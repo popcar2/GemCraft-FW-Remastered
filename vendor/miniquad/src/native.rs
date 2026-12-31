@@ -12,6 +12,8 @@ pub(crate) struct NativeDisplayData {
     pub screen_width: i32,
     pub screen_height: i32,
     pub screen_position: (u32, u32),
+    /// gcfw-recomp patch: is the window maximized (Windows and X11)?
+    pub maximized: bool,
     pub dpi_scale: f32,
     /// gcfw-recomp patch: the OpenGL framebuffer that is shown in the window
     pub framebuffer: u32,
@@ -50,6 +52,7 @@ impl NativeDisplayData {
             screen_width,
             screen_height,
             screen_position: (0, 0),
+            maximized: false,
             dpi_scale: 1.,
             framebuffer: 0,
             high_dpi: false,
@@ -81,6 +84,7 @@ pub(crate) enum Request {
     SetFullscreenExclusive(bool),
     #[cfg(target_os = "windows")]
     SetSwapInterval(i32),
+    SetMaximized(bool),
     ShowKeyboard(bool),
     SetImePosition { x: i32, y: i32 },
     SetImeEnabled(bool),
