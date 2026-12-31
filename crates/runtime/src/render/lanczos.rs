@@ -24,6 +24,18 @@ pub fn enabled() -> bool {
 /// source pixel along both axes (a copy at its own size stays a copy).
 pub const MIN_SCALE: f64 = 1.05;
 
+/// A bitmap the game itself enlarges this much is a map with one pixel per
+/// tile (where towers, walls, traps can be placed: 28 times): its squares are
+/// meant to be seen.
+const TILES: f64 = 8.0;
+
+/// Whether an unsmoothed bitmap is filtered when each of its pixels covers
+/// `area` output pixels, in an output `scale` times the stage.
+pub fn wanted(area: f64, scale: f64) -> bool {
+    let tiles = TILES * scale;
+    area > MIN_SCALE * MIN_SCALE && area < tiles * tiles
+}
+
 fn kernel(x: f32) -> f32 {
     let x = x.abs();
     if x < 1e-6 {
@@ -477,6 +489,18 @@ impl Drop for Rows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maps_of_tiles_keep_their_squares() {
+        for scale in [0.667, 0.85, 1.0, 1.333, 2.0, 4.0] {
+            // the game's 28 times, on top of the output's scale
+            assert!(!wanted((28.0 * scale) * (28.0 * scale), scale), "{scale}");
+            // a picture at the game's size
+            assert_eq!(wanted(scale * scale, scale), scale > 1.05, "{scale}");
+        }
+        // one the game shows at 1.5 times its size
+        assert!(wanted(9.0, 2.0));
+    }
 
     #[test]
     fn rows_match_sample_exactly() {

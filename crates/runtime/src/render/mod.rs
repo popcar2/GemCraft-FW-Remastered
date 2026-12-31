@@ -1196,10 +1196,10 @@ pub fn drawn_bounds(o: *mut Obj, m: &Mat, scale: f64) -> Rect {
     r
 }
 
-/// `Renderer::lanczos` without the resolution check.
-fn use_lanczos(smooth: bool, inv: &Mat) -> bool {
-    let k = lanczos::MIN_SCALE;
-    !smooth && lanczos::enabled() && (inv.a * inv.d - inv.b * inv.c).abs() * k * k < 1.0
+/// `Renderer::lanczos` without the resolution check, in a target `scale`
+/// times the stage.
+fn use_lanczos(smooth: bool, inv: &Mat, scale: f64) -> bool {
+    !smooth && lanczos::enabled() && lanczos::wanted(1.0 / (inv.a * inv.d - inv.b * inv.c).abs(), scale)
 }
 
 /// Pixels of a fill's bitmap, and how many of them span one logical pixel
@@ -1818,7 +1818,7 @@ pub fn draw_into(dst: &mut [u32], w: i32, h: i32, source: Val, matrix: &Mat, cx:
         }
         let mut mipped = Vec::new();
         let (bits, inv) = paint::mip(bits, m.invert(), smoothing, &mut mipped);
-        let paint = Paint::Bitmap { bits, inv, repeat: false, smooth: smoothing, lanczos: hires && use_lanczos(smoothing, &inv), cx: c };
+        let paint = Paint::Bitmap { bits, inv, repeat: false, smooth: smoothing, lanczos: hires && use_lanczos(smoothing, &inv, scale), cx: c };
         let (fw, fh) = (bw as f64, bh as f64);
         let b = m.transform_rect(&Rect { x0: 0.0, y0: 0.0, x1: fw, y1: fh });
         let area = IRect::cover(b.x0, b.y0, b.x1, b.y1).intersect(&clip);
@@ -2094,9 +2094,10 @@ impl LayerStep {
 impl Renderer {
     /// Whether an unsmoothed bitmap sampled through `inv` (device to source)
     /// is drawn with the Lanczos filter: only enlarged, at a high
-    /// resolution (at 1:1 Flash's own pixels are kept).
+    /// resolution (at 1:1 Flash's own pixels are kept), and not a map of
+    /// tiles (see lanczos::wanted).
     fn lanczos(&self, smooth: bool, inv: &Mat) -> bool {
-        self.hires && use_lanczos(smooth, inv)
+        self.hires && use_lanczos(smooth, inv, self.scale)
     }
 
     /// Whether bitmaps are drawn from their high-resolution copies.

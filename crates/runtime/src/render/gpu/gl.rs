@@ -1513,7 +1513,7 @@ impl Gpu {
                         }
                     };
                     let shrink = crate::render::shrink::wanted(s.k, self.stage_m.a.min(self.stage_m.d));
-                    self.draw_bitmap(tgt, rt.tex, (rt.w as u32, rt.h as u32), rt.uv(), s.k, s.smooth, false, shrink, false, inner, cx);
+                    self.draw_bitmap(tgt, rt.tex, (rt.w as u32, rt.h as u32), rt.uv(), s.k, s.smooth, None, shrink, false, inner, cx);
                     if !still {
                         self.release(rt);
                     }
@@ -1536,7 +1536,7 @@ impl Gpu {
     /// broke up the letters of tooltips in a small window. `snap`: it is
     /// kept on whole pixels.
     #[allow(clippy::too_many_arguments)]
-    fn draw_bitmap(&mut self, tgt: &Tgt, tid: GLuint, (tw, th): (u32, u32), uv: [(f32, f32); 4], k: (f64, f64), smooth: bool, lanczos: bool, shrink: bool, snap: bool, inner: &Mat, cx: &CxForm) {
+    fn draw_bitmap(&mut self, tgt: &Tgt, tid: GLuint, (tw, th): (u32, u32), uv: [(f32, f32); 4], k: (f64, f64), smooth: bool, lanczos: Option<f64>, shrink: bool, snap: bool, inner: &Mat, cx: &CxForm) {
         use crate::render::shrink;
         let m = inner.mul(&Mat { a: 1.0 / k.0, d: 1.0 / k.1, ..Mat::IDENTITY });
         let (w, h) = (tw as f64, th as f64);
@@ -1544,10 +1544,9 @@ impl Gpu {
         let (quad, linear, how) = match snapped(&m, w, h) {
             Some(s) => (q(corners(&s, 0.0, 0.0, w, h)), false, Sampling::Texture),
             None => {
-                let s = crate::render::lanczos::MIN_SCALE;
                 let how = if shrink && shrink::shrinks(&m.invert()) {
                     Sampling::Shrink(tw, th)
-                } else if lanczos && !smooth && (m.a * m.d - m.b * m.c).abs() >= s * s {
+                } else if lanczos.is_some_and(|scale| crate::render::lanczos::wanted((m.a * m.d - m.b * m.c).abs(), scale)) {
                     Sampling::Lanczos(tw, th)
                 } else {
                     Sampling::Texture

@@ -795,9 +795,9 @@ impl Builder {
         let t = self.bitmap_tex(b)?;
         h.u(t.tex);
         h.u(b.version);
-        let lanczos = !smooth && self.lanczos;
+        let lanczos = (!smooth && self.lanczos).then_some(self.scale);
         let shrink = crate::render::shrink::wanted(t.k, self.scale);
-        h.u(smooth as u64 | (lanczos as u64) << 1 | (shrink as u64) << 2 | (snap as u64) << 3);
+        h.u(smooth as u64 | (lanczos.is_some() as u64) << 1 | (shrink as u64) << 2 | (snap as u64) << 3);
         Some(Item::Bitmap { tex: t.tex, tw: t.tw, th: t.th, k: t.k, smooth, lanczos, shrink, snap })
     }
 
@@ -1147,8 +1147,7 @@ impl Builder {
                     shape::BmpRef::Symbol(id) => self.symbol_tex(id)?,
                 };
                 let inv = m.mul(&Mat { a: 1.0 / t.k.0, d: 1.0 / t.k.1, ..Mat::IDENTITY }).invert();
-                let k = crate::render::lanczos::MIN_SCALE;
-                let lanczos = !smooth && self.lanczos && (inv.a * inv.d - inv.b * inv.c).abs() * k * k < 1.0;
+                let lanczos = !smooth && self.lanczos && crate::render::lanczos::wanted(1.0 / (inv.a * inv.d - inv.b * inv.c).abs(), self.scale);
                 use crate::render::shrink;
                 let shrink = shrink::wanted(t.k, self.scale) && shrink::shrinks(&inv);
                 GPaint::Bitmap { tex: t.tex, tw: t.tw, th: t.th, inv, repeat, smooth, lanczos, shrink }

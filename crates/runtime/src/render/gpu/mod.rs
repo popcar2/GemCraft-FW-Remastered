@@ -167,10 +167,11 @@ pub enum Item {
     /// (x, y, w, h) with device matrix inverse `inv`
     Leaf { tex: TexId, rect: (i32, i32, i32, i32), inv: Mat },
     /// a bitmap: texture `tw` x `th` texels, `k` texels per logical pixel
-    /// `lanczos`: sampled with the Lanczos filter where shown enlarged
+    /// `lanczos`: sampled with the Lanczos filter where shown enlarged, in
+    /// an output this many times the stage (see lanczos::wanted)
     /// `shrink`: averaged where shown smaller; `snap`: its corner is kept
     /// on whole pixels (PixelSnapping.ALWAYS)
-    Bitmap { tex: TexId, tw: u32, th: u32, k: (f64, f64), smooth: bool, lanczos: bool, shrink: bool, snap: bool },
+    Bitmap { tex: TexId, tw: u32, th: u32, k: (f64, f64), smooth: bool, lanczos: Option<f64>, shrink: bool, snap: bool },
     /// a bitmap made of sprites (BitmapData sprite log)
     Sprites(Box<Sprites>),
     /// a solid premultiplied color over a local rectangle
